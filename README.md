@@ -1,6 +1,6 @@
-# Ornis — Elite Dangerous BGS & Market Tracker
+# Ornis
 
-Real-time Elite Dangerous Background Simulation (BGS), faction influence, conflict, expansion, trade route, and Fleet Carrier tracker powered by live EDDN streams, Spansh dumps, MariaDB, Express, and React.
+Ornis tracks Elite Dangerous BGS states, faction influence, conflicts, expansion targets, trade routes, and Fleet Carriers. It ingests live EDDN streams and Spansh dumps into MariaDB, served through an Express API and a React frontend.
 
 ![Ornis Overview](./docs/preview.jpg)
 
@@ -8,21 +8,17 @@ Real-time Elite Dangerous Background Simulation (BGS), faction influence, confli
 
 | Component | Path | Purpose |
 | --- | --- | --- |
-| **Frontend** | `frontend/` | React 19 + TypeScript + Vite SPA (Explorer, Trade, Carrier Dashboard, API Docs) |
-| **Backend API** | `backend/src/server.js` | Express REST API (runs locally on Node or as a Vercel serverless function via `api/index.js`) |
-| **EDDN Worker** | `backend/src/eddn-worker.js` | Persistent ZeroMQ subscriber ingesting live EDDN journal & commodity streams into MariaDB |
-| **Spansh Seeder** | `backend/src/seed-spansh.js` | Bulk-imports populated systems, factions, stations, and markets from Spansh dumps |
-| **DB Optimizer** | `backend/src/optimize-db.js` | Prunes stale markets/carriers, compacts empty JSON, compresses tables, and reclaims `.ibd` disk space |
-| **Database** | `db/schema.sql` | MariaDB 10.11+ schema (auto-initialized on startup) |
-
----
+| Frontend | `frontend/` | React 19, TypeScript, and Vite SPA (Explorer, Trade, Carrier Dashboard, API Docs) |
+| Backend API | `backend/src/server.js` | Express REST API (runs locally on Node or as a Vercel serverless function via `api/index.js`) |
+| EDDN worker | `backend/src/eddn-worker.js` | Persistent ZeroMQ subscriber ingesting live EDDN journal and commodity streams into MariaDB |
+| Spansh seeder | `backend/src/seed-spansh.js` | Bulk-imports populated systems, factions, stations, and markets from Spansh dumps |
+| DB optimizer | `backend/src/optimize-db.js` | Prunes stale markets and carriers, compacts empty JSON, compresses tables, and reclaims `.ibd` disk space |
+| Database | `db/schema.sql` | MariaDB 10.11+ schema (auto-initialized on startup) |
 
 ## Prerequisites
 
-- **Node.js** 20+
-- **MariaDB** 10.11+ (recommended) or MySQL 8+ with `innodb_file_per_table=ON`
-
----
+- Node.js 20+
+- MariaDB 10.11+ (recommended) or MySQL 8+ with `innodb_file_per_table=ON`
 
 ## 1. Installation
 
@@ -32,9 +28,7 @@ Install dependencies for the root, backend, and frontend in one command:
 npm run install:all
 ```
 
----
-
-## 2. Environment Configuration
+## 2. Environment configuration
 
 Copy the example environment file and fill in your credentials:
 
@@ -42,7 +36,7 @@ Copy the example environment file and fill in your credentials:
 cp backend/.env.example backend/.env
 ```
 
-### Environment Variables (`backend/.env`)
+### Environment variables (`backend/.env`)
 
 ```env
 # Database
@@ -74,9 +68,7 @@ ASTERLYTH_SITE_KEY=your-site-key
 ASTERLYTH_API_KEY=your-secret-api-key
 ```
 
----
-
-## 3. Database Setup & Initial Seeding
+## 3. Database setup and initial seeding
 
 Create the database in MariaDB:
 
@@ -84,11 +76,11 @@ Create the database in MariaDB:
 CREATE DATABASE IF NOT EXISTS ornis_bgs CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 ```
 
-Tables and indexes from `db/schema.sql` are created automatically the first time the server, worker, or seeder runs.
+The server, worker, or seeder creates the tables and indexes from `db/schema.sql` automatically on first run.
 
-### Seed Populated Systems from Spansh
+### Seed populated systems from Spansh
 
-To populate the galaxy immediately instead of waiting for EDDN traffic:
+If you want galaxy data right away instead of waiting for EDDN traffic to trickle in, run the Spansh seeder:
 
 ```bash
 # Quick seed: systems updated in the last 2 days (default)
@@ -102,24 +94,22 @@ npm run seed:spansh -- --days=0 --source=populated
 ```
 
 Options:
-- `--days=N` — Only import systems updated within the last `N` days (`0` = no cutoff)
-- `--source=1day|7days|populated` — Spansh dump to download
-- `--file=PATH` — Load from a local `.json` or `.json.gz` file
-- `--limit=N` — Stop after `N` systems (useful for testing)
-- `--skip-markets` — Skip commodity prices
-- `--no-carriers` — Skip Fleet Carriers
+- `--days=N`: only import systems updated within the last `N` days (`0` means no cutoff)
+- `--source=1day|7days|populated`: Spansh dump to download
+- `--file=PATH`: load from a local `.json` or `.json.gz` file
+- `--limit=N`: stop after `N` systems (useful for testing)
+- `--skip-markets`: skip commodity prices
+- `--no-carriers`: skip Fleet Carriers
 
----
+## 4. Running locally
 
-## 4. Running Locally (Development)
-
-### Frontend (Vite Dev Server)
+### Frontend (Vite dev server)
 
 ```bash
 npm --prefix frontend run dev
 ```
 
-Runs at `http://localhost:5173` and proxies `/api/*` to the backend.
+Starts on `http://localhost:5173` and proxies `/api/*` requests to the backend.
 
 ### Backend API
 
@@ -131,37 +121,33 @@ npm --prefix backend run dev
 npm start
 ```
 
-Runs on `http://localhost:4000` (or `API_PORT`). If `ENABLE_EDDN=true`, the server also runs the EDDN listener in-process; for production, run the worker separately.
+Starts on `http://localhost:4000` (or `API_PORT`). When `ENABLE_EDDN=true`, the server also runs the EDDN listener in-process. In production, run the worker as a separate process.
 
-### Standalone EDDN Worker
+### Standalone EDDN worker
 
 ```bash
 npm run start:eddn
 ```
 
----
+## 5. Deploying to Vercel (frontend and serverless API)
 
-## 5. Deploying to Vercel (Frontend + Serverless API)
+`vercel.json` and `api/index.js` build the Vite frontend into `frontend/dist` and route `/api/*` to the Express app as a Vercel serverless function.
 
-This repo includes `vercel.json` and `api/index.js`, which build the Vite frontend into `frontend/dist` and route `/api/*` to the Express app as a Vercel serverless function.
-
-1. Import the repository in **Vercel** (keep the root directory as `.`).
-2. Vercel automatically reads `vercel.json`:
-   - **Build Command:** `cd frontend && npm install --include=dev && npm run build`
-   - **Output Directory:** `frontend/dist`
-3. Add these **Environment Variables** in Vercel Project Settings:
+1. Import the repository in Vercel and keep the root directory as `.`.
+2. Vercel reads `vercel.json` automatically:
+   - Build command: `cd frontend && npm install --include=dev && npm run build`
+   - Output directory: `frontend/dist`
+3. Add these environment variables in Vercel Project Settings:
    - `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_SSL`
    - `DB_POOL_LIMIT=3` (recommended for serverless)
-   - `ENABLE_EDDN=false` (**required** — serverless functions cannot hold persistent ZeroMQ sockets)
+   - `ENABLE_EDDN=false` (required, since serverless functions cannot hold persistent ZeroMQ sockets)
    - `CORS_ORIGIN=https://your-domain.vercel.app`
    - `ASTERLYTH_BASE_URL`, `ASTERLYTH_SITE_KEY`, `ASTERLYTH_API_KEY` (if using accounts)
-4. Deploy. Ensure your MariaDB server allows connections from Vercel (or enable TLS with `DB_SSL=true`).
+4. Deploy, and make sure your MariaDB server accepts connections from Vercel (or enable TLS with `DB_SSL=true`).
 
----
+## 6. Running the EDDN worker in production (VPS)
 
-## 6. Running the EDDN Worker in Production (VPS)
-
-Because Vercel is serverless, run the EDDN worker on a small always-on VPS (1 vCPU / 512 MB RAM is enough) pointing to the same MariaDB database.
+Because Vercel is serverless, run the EDDN worker on a small always-on VPS (1 vCPU and 512 MB RAM is enough) pointed at the same MariaDB database.
 
 ### Using PM2
 
@@ -196,11 +182,9 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now ornis-eddn
 ```
 
----
+## 7. Database maintenance and size optimization
 
-## 7. Database Maintenance & Size Optimization
-
-The worker automatically prunes old `station_markets` (`>3d`), `faction_history` (`>30d`), and stale unclaimed Fleet Carriers (`>7d`) every 12 hours. To reclaim InnoDB `.ibd` disk space on demand or enable page compression:
+The worker prunes old `station_markets` (`>3d`), `faction_history` (`>30d`), and stale unclaimed Fleet Carriers (`>7d`) every 12 hours. To reclaim InnoDB `.ibd` disk space on demand or turn on page compression:
 
 ```bash
 # Preview reclaimable rows and current table sizes (read-only)
@@ -213,9 +197,7 @@ node backend/src/optimize-db.js
 node backend/src/optimize-db.js --compress
 ```
 
----
-
-## Scripts Reference
+## Scripts reference
 
 | Command | Description |
 | --- | --- |
@@ -223,5 +205,5 @@ node backend/src/optimize-db.js --compress
 | `npm run build` | Typecheck and build the frontend (`frontend/dist`) |
 | `npm start` | Start the backend API server |
 | `npm run start:eddn` | Start the standalone EDDN ingestion worker |
-| `npm run seed:spansh` | Seed systems/factions/markets from Spansh |
+| `npm run seed:spansh` | Seed systems, factions, and markets from Spansh |
 | `npm run db:optimize` | Prune stale data and optimize MariaDB tables |
