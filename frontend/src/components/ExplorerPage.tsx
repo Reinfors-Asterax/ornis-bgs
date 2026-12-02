@@ -55,11 +55,19 @@ const CLIENT_CACHE_TTL_MS = 30000;
 const systemDetailCache = new Map<string, { detail: SystemDetail; expiresAt: number }>();
 const factionDetailCache = new Map<number, { detail: FactionDetail; expiresAt: number }>();
 
+interface NavTrailItem {
+  kind: 'system' | 'faction';
+  id: string;
+  name: string;
+}
+
 interface ExplorerPageProps {
   stats: BgsStats | null;
-  initialSystemAddress: string | null;
-  initialFactionId: number | null;
-  onClearInitial: () => void;
+  activeSystemAddress: string | null;
+  activeFactionId: number | null;
+  onOpenSystem: (address: string) => void;
+  onOpenFaction: (id: number) => void;
+  onClearSelection: () => void;
   isSystemWatched: (address: string) => boolean;
   isFactionWatched: (id: number) => boolean;
   onToggleWatchSystem: (address: string, name: string) => void;
@@ -68,9 +76,11 @@ interface ExplorerPageProps {
 
 export function ExplorerPage({
   stats,
-  initialSystemAddress,
-  initialFactionId,
-  onClearInitial,
+  activeSystemAddress,
+  activeFactionId,
+  onOpenSystem,
+  onOpenFaction,
+  onClearSelection,
   isSystemWatched,
   isFactionWatched,
   onToggleWatchSystem,
@@ -97,6 +107,7 @@ export function ExplorerPage({
 
   const [selectedSystem, setSelectedSystem] = useState<SystemDetail | null>(null);
   const [selectedFaction, setSelectedFaction] = useState<FactionDetail | null>(null);
+  const [navTrail, setNavTrail] = useState<NavTrailItem[]>([]);
   const [detailLoading, setDetailLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -106,6 +117,7 @@ export function ExplorerPage({
 
   const searchCardRef = useRef<HTMLElement>(null);
   const detailAbortRef = useRef<AbortController | null>(null);
+  const expectedDrillKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     const id = window.setTimeout(() => setDebouncedQuery(query.trim()), 220);
@@ -137,91 +149,194 @@ export function ExplorerPage({
     };
   }, []);
 
-  const loadSystemDetail = useCallback(async (address: string, syncHash = true) => {
-    detailAbortRef.current?.abort();
-    const controller = new AbortController();
-    detailAbortRef.current = controller;
-
-    setError(null);
-    setSelectedFaction(null);
-    setResultsOpen(false);
-    if (syncHash && window.location.hash !== `#system/${address}`) {
-      window.location.hash = `system/${address}`;
-    }
-
-    const cached = systemDetailCache.get(address);
-    if (cached && Date.now() < cached.expiresAt) {
-      setSelectedSystem(cached.detail);
-      setDetailLoading(false);
-      return;
-    }
-
-    setDetailLoading(true);
-    try {
-      const detailRes = await fetch(`/api/systems/${address}`, { signal: controller.signal });
-      if (!detailRes.ok) throw new Error('Failed to load system details');
-      const detail = (await detailRes.json()) as SystemDetail;
-      setSelectedSystem(detail);
-      if (systemDetailCache.size > 40) systemDetailCache.clear();
-      systemDetailCache.set(address, { detail, expiresAt: Date.now() + CLIENT_CACHE_TTL_MS });
-    } catch (err) {
-      if ((err as Error).name !== 'AbortError') {
-        setError((err as Error).message);
+  const navigateToSystem = useCallback(
+    (address: string, pushCurrent = false) => {
+      if (pushCurrent) {
+        expectedDrillKeyRef.current = `system:${address}`;
+        if (selectedSystem && selectedSystem.system.system_address !== address) {
+          setNavTrail((prev) => [
+            ...prev.slice(-14),
+            {
+              kind: 'system',
+              id: selectedSystem.system.system_address,
+              name: selectedSystem.system.name,
+            },
+          ]);
+        } else if (selectedFaction) {
+          setNavTrail((prev) => [
+            ...prev.slice(-14),
+            {
+              kind: 'faction',
+              id: String(selectedFaction.faction.id),
+              name: selectedFaction.faction.name,
+            },
+          ]);
+        }
+      } else {
+        expectedDrillKeyRef.current = null;
+        setNavTrail([]);
       }
-    } finally {
-      if (detailAbortRef.current === controller) {
-        setDetailLoading(false);
+      setResultsOpen(false);
+      onOpenSystem(address);
+    },
+    [selectedSystem, selectedFaction, onOpenSystem]
+  );
+
+  const navigateToFaction = useCallback(
+    (id: number, pushCurrent = false) => {
+      if (pushCurrent) {
+        expectedDrillKeyRef.current = `faction:${id}`;
+        if (selectedSystem) {
+          setNavTrail((prev) => [
+            ...prev.slice(-14),
+            {
+              kind: 'system',
+              id: selectedSystem.system.system_address,
+              name: selectedSystem.system.name,
+            },
+          ]);
+        } else if (selectedFaction && selectedFaction.faction.id !== id) {
+          setNavTrail((prev) => [
+            ...prev.slice(-14),
+            {
+              kind: 'faction',
+              id: String(selectedFaction.faction.id),
+              name: selectedFaction.faction.name,
+            },
+          ]);
+        }
+      } else {
+        expectedDrillKeyRef.current = null;
+        setNavTrail([]);
       }
-    }
-  }, []);
+      setResultsOpen(false);
+      onOpenFaction(id);
+    },
+    [selectedSystem, selectedFaction, onOpenFaction]
+  );
 
-  const loadFactionDetail = useCallback(async (id: number, syncHash = true) => {
-    detailAbortRef.current?.abort();
-    const controller = new AbortController();
-    detailAbortRef.current = controller;
-
-    setError(null);
-    setSelectedSystem(null);
-    setResultsOpen(false);
-    if (syncHash && window.location.hash !== `#faction/${id}`) {
-      window.location.hash = `faction/${id}`;
-    }
-
-    const cached = factionDetailCache.get(id);
-    if (cached && Date.now() < cached.expiresAt) {
-      setSelectedFaction(cached.detail);
-      setDetailLoading(false);
-      return;
-    }
-
-    setDetailLoading(true);
-    try {
-      const res = await fetch(`/api/factions/${id}`, { signal: controller.signal });
-      if (!res.ok) throw new Error('Failed to load faction details');
-      const data = (await res.json()) as FactionDetail;
-      setSelectedFaction(data);
-      if (factionDetailCache.size > 40) factionDetailCache.clear();
-      factionDetailCache.set(id, { detail: data, expiresAt: Date.now() + CLIENT_CACHE_TTL_MS });
-    } catch (err) {
-      if ((err as Error).name !== 'AbortError') {
-        setError((err as Error).message);
-      }
-    } finally {
-      if (detailAbortRef.current === controller) {
-        setDetailLoading(false);
-      }
-    }
-  }, []);
+  const handleBack = useCallback(() => {
+    if (navTrail.length === 0) return;
+    window.history.back();
+  }, [navTrail.length]);
 
   useEffect(() => {
-    if (initialSystemAddress !== null) {
-      void loadSystemDetail(initialSystemAddress, false);
-      onClearInitial();
-    } else if (initialFactionId !== null) {
-      void loadFactionDetail(initialFactionId, false);
-      onClearInitial();
+    const currentKey =
+      activeSystemAddress !== null
+        ? `system:${activeSystemAddress}`
+        : activeFactionId !== null
+          ? `faction:${activeFactionId}`
+          : null;
+
+    if (currentKey === null) {
+      expectedDrillKeyRef.current = null;
+      setNavTrail([]);
+    } else if (expectedDrillKeyRef.current === currentKey) {
+      expectedDrillKeyRef.current = null;
+    } else {
+      // Navigation came from browser Back/Forward, CommandPalette, or direct URL
+      setNavTrail((prev) => {
+        if (prev.length === 0) return prev;
+        const top = prev[prev.length - 1];
+        if (`${top.kind}:${top.id}` === currentKey) {
+          return prev.slice(0, -1);
+        }
+        const matchIdx = prev.findIndex((item) => `${item.kind}:${item.id}` === currentKey);
+        return matchIdx >= 0 ? prev.slice(0, matchIdx) : [];
+      });
     }
-  }, [initialSystemAddress, initialFactionId, onClearInitial, loadSystemDetail, loadFactionDetail]);
+  }, [activeSystemAddress, activeFactionId]);
+
+  useEffect(() => {
+    detailAbortRef.current?.abort();
+
+    if (activeSystemAddress !== null) {
+      const address = activeSystemAddress;
+      setError(null);
+      setSelectedFaction(null);
+      setResultsOpen(false);
+
+      const cached = systemDetailCache.get(address);
+      if (cached && Date.now() < cached.expiresAt) {
+        setSelectedSystem(cached.detail);
+        setDetailLoading(false);
+        return;
+      }
+
+      setSelectedSystem(null);
+      const controller = new AbortController();
+      detailAbortRef.current = controller;
+      setDetailLoading(true);
+
+      fetch(`/api/systems/${address}`, { signal: controller.signal })
+        .then((res) => {
+          if (!res.ok) throw new Error('Failed to load system details');
+          return res.json() as Promise<SystemDetail>;
+        })
+        .then((detail) => {
+          setSelectedSystem(detail);
+          if (systemDetailCache.size > 40) systemDetailCache.clear();
+          systemDetailCache.set(address, { detail, expiresAt: Date.now() + CLIENT_CACHE_TTL_MS });
+        })
+        .catch((err) => {
+          if ((err as Error).name !== 'AbortError') {
+            setSelectedSystem(null);
+            setError((err as Error).message);
+          }
+        })
+        .finally(() => {
+          if (detailAbortRef.current === controller) setDetailLoading(false);
+        });
+
+      return () => controller.abort();
+    }
+
+    if (activeFactionId !== null) {
+      const id = activeFactionId;
+      setError(null);
+      setSelectedSystem(null);
+      setResultsOpen(false);
+
+      const cached = factionDetailCache.get(id);
+      if (cached && Date.now() < cached.expiresAt) {
+        setSelectedFaction(cached.detail);
+        setDetailLoading(false);
+        return;
+      }
+
+      setSelectedFaction(null);
+      const controller = new AbortController();
+      detailAbortRef.current = controller;
+      setDetailLoading(true);
+
+      fetch(`/api/factions/${id}`, { signal: controller.signal })
+        .then((res) => {
+          if (!res.ok) throw new Error('Failed to load faction details');
+          return res.json() as Promise<FactionDetail>;
+        })
+        .then((data) => {
+          setSelectedFaction(data);
+          if (factionDetailCache.size > 40) factionDetailCache.clear();
+          factionDetailCache.set(id, { detail: data, expiresAt: Date.now() + CLIENT_CACHE_TTL_MS });
+        })
+        .catch((err) => {
+          if ((err as Error).name !== 'AbortError') {
+            setSelectedFaction(null);
+            setError((err as Error).message);
+          }
+        })
+        .finally(() => {
+          if (detailAbortRef.current === controller) setDetailLoading(false);
+        });
+
+      return () => controller.abort();
+    }
+
+    // Both null (#explorer) -> clear active inspector
+    setSelectedSystem(null);
+    setSelectedFaction(null);
+    setDetailLoading(false);
+  }, [activeSystemAddress, activeFactionId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -476,8 +591,8 @@ export function ExplorerPage({
               aria-selected={mode === 'conflicts'}
               onClick={() => {
                 setMode('conflicts');
-                setSelectedSystem(null);
-                setSelectedFaction(null);
+                setNavTrail([]);
+                onClearSelection();
               }}
             >
               Conflicts
@@ -532,9 +647,8 @@ export function ExplorerPage({
               type="button"
               className="btn btn-sm"
               onClick={() => {
-                setSelectedSystem(null);
-                setSelectedFaction(null);
-                window.location.hash = 'explorer';
+                setNavTrail([]);
+                onClearSelection();
               }}
             >
               <X size={14} strokeWidth={1.75} aria-hidden="true" />
@@ -655,7 +769,7 @@ export function ExplorerPage({
                       key={sys.system_address}
                       type="button"
                       className="result-card"
-                      onClick={() => void loadSystemDetail(sys.system_address)}
+                      onClick={() => navigateToSystem(sys.system_address, false)}
                     >
                       <div className="list-item-top">
                         <span>{sys.name}</span>
@@ -682,7 +796,7 @@ export function ExplorerPage({
                     key={fac.id}
                     type="button"
                     className="result-card"
-                    onClick={() => void loadFactionDetail(fac.id)}
+                    onClick={() => navigateToFaction(fac.id, false)}
                   >
                     <div className="list-item-top">
                       <span>{fac.name}</span>
@@ -730,19 +844,25 @@ export function ExplorerPage({
           </div>
         ) : selectedSystem ? (
           <SystemInspector
+            key={selectedSystem.system.system_address}
             detail={selectedSystem}
             latestTick={stats?.latestTick}
+            backLabel={navTrail.length > 0 ? navTrail[navTrail.length - 1].name : null}
+            onBack={handleBack}
             isWatched={isSystemWatched(selectedSystem.system.system_address)}
             onToggleWatch={onToggleWatchSystem}
-            onSelectSystem={(addr) => void loadSystemDetail(addr)}
-            onSelectFaction={(id) => void loadFactionDetail(id)}
+            onSelectSystem={(addr) => navigateToSystem(addr, true)}
+            onSelectFaction={(id) => navigateToFaction(id, true)}
           />
         ) : selectedFaction ? (
           <FactionInspector
+            key={selectedFaction.faction.id}
             detail={selectedFaction}
+            backLabel={navTrail.length > 0 ? navTrail[navTrail.length - 1].name : null}
+            onBack={handleBack}
             isWatched={isFactionWatched(selectedFaction.faction.id)}
             onToggleWatch={onToggleWatchFaction}
-            onSelectSystem={(addr) => void loadSystemDetail(addr)}
+            onSelectSystem={(addr) => navigateToSystem(addr, true)}
           />
         ) : mode === 'conflicts' ? (
           <div className="inspector-card">
@@ -778,7 +898,7 @@ export function ExplorerPage({
                             type="button"
                             className="link-btn"
                             style={{ fontSize: '0.82rem' }}
-                            onClick={() => void loadSystemDetail(c.system_address!)}
+                            onClick={() => navigateToSystem(c.system_address!, false)}
                           >
                             {c.system_name}
                           </button>

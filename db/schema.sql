@@ -108,6 +108,7 @@ CREATE TABLE IF NOT EXISTS stations (
   system_address BIGINT UNSIGNED NOT NULL,
   name VARCHAR(128) NOT NULL,
   station_type VARCHAR(48) DEFAULT NULL,
+  is_carrier TINYINT(1) NOT NULL DEFAULT 0,
   controlling_faction_id INT UNSIGNED DEFAULT NULL,
   economy VARCHAR(32) DEFAULT NULL,
   max_pad_size VARCHAR(8) DEFAULT NULL,
@@ -116,10 +117,39 @@ CREATE TABLE IF NOT EXISTS stations (
   PRIMARY KEY (market_id),
   KEY idx_stations_system (system_address),
   KEY idx_stations_faction (controlling_faction_id),
+  KEY idx_stations_carrier (is_carrier, system_address),
   CONSTRAINT fk_stations_system
     FOREIGN KEY (system_address) REFERENCES systems (system_address)
     ON DELETE CASCADE,
   CONSTRAINT fk_stations_faction
     FOREIGN KEY (controlling_faction_id) REFERENCES factions (id)
     ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS commodities (
+  id SMALLINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  symbol VARCHAR(64) NOT NULL,
+  name VARCHAR(96) NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_commodities_symbol (symbol)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS station_markets (
+  market_id BIGINT UNSIGNED NOT NULL,
+  commodity_id SMALLINT UNSIGNED NOT NULL,
+  buy_price INT UNSIGNED NOT NULL DEFAULT 0,
+  sell_price INT UNSIGNED NOT NULL DEFAULT 0,
+  stock INT UNSIGNED NOT NULL DEFAULT 0,
+  demand INT UNSIGNED NOT NULL DEFAULT 0,
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (market_id, commodity_id),
+  KEY idx_markets_buy (commodity_id, buy_price, stock),
+  KEY idx_markets_sell (commodity_id, sell_price, demand),
+  KEY idx_markets_updated (updated_at),
+  CONSTRAINT fk_markets_station
+    FOREIGN KEY (market_id) REFERENCES stations (market_id)
+    ON DELETE CASCADE,
+  CONSTRAINT fk_markets_commodity
+    FOREIGN KEY (commodity_id) REFERENCES commodities (id)
+    ON DELETE CASCADE
 ) ENGINE=InnoDB;

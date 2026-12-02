@@ -233,6 +233,74 @@ export function buildOpenApiSpec(baseUrl) {
           responses: { 200: { description: 'Batch telemetry snapshot plus latestTick.' } },
         },
       },
+      '/api/commodities': {
+        get: {
+          tags: ['Trade'],
+          summary: 'List tracked commodities',
+          parameters: [
+            { name: 'q', in: 'query', schema: { type: 'string' }, description: 'Filter by commodity name or symbol.' },
+          ],
+          responses: { 200: { description: 'List of tracked commodities.' } },
+        },
+      },
+      '/api/stations/{marketId}/market': {
+        get: {
+          tags: ['Trade'],
+          summary: 'Live commodity market board for a station or Fleet Carrier',
+          parameters: [
+            {
+              name: 'marketId',
+              in: 'path',
+              required: true,
+              schema: { type: 'string', pattern: '^\\d+$' },
+              description: '64-bit Elite Dangerous MarketID.',
+            },
+          ],
+          responses: {
+            200: { description: 'Station metadata and active commodity buy/sell prices.' },
+            404: { description: 'Station not found.' },
+          },
+        },
+      },
+      '/api/markets/best': {
+        get: {
+          tags: ['Trade'],
+          summary: 'Find best buy or sell prices for a commodity (NPC & Fleet Carriers)',
+          parameters: [
+            { name: 'commodity', in: 'query', required: true, schema: { type: 'string' } },
+            { name: 'mode', in: 'query', schema: { type: 'string', enum: ['buy', 'sell'], default: 'buy' } },
+            { name: 'near', in: 'query', schema: { type: 'string' } },
+            { name: 'radius', in: 'query', schema: { type: 'number', default: 60 } },
+            { name: 'minPad', in: 'query', schema: { type: 'string', enum: ['S', 'M', 'L'] } },
+            { name: 'minQty', in: 'query', schema: { type: 'integer', default: 1 } },
+            { name: 'maxLs', in: 'query', schema: { type: 'number' } },
+            { name: 'includeCarriers', in: 'query', schema: { type: 'boolean', default: true } },
+            { name: 'faction', in: 'query', schema: { type: 'string' }, description: 'Filter by controlling faction.' },
+            { name: 'limit', in: 'query', schema: { type: 'integer', default: 25 } },
+          ],
+          responses: { 200: { description: 'Ranked list of stations with prices and stock/demand.' } },
+        },
+      },
+      '/api/markets/routes': {
+        get: {
+          tags: ['Trade'],
+          summary: 'Single-hop commodity trade route finder (with BGS faction & carrier filters)',
+          parameters: [
+            { name: 'near', in: 'query', schema: { type: 'string', default: 'Sol' } },
+            { name: 'radius', in: 'query', schema: { type: 'number', default: 50 } },
+            { name: 'maxHop', in: 'query', schema: { type: 'number', default: 40 } },
+            { name: 'minPad', in: 'query', schema: { type: 'string', enum: ['S', 'M', 'L'], default: 'L' } },
+            { name: 'minQty', in: 'query', schema: { type: 'integer', default: 100 } },
+            { name: 'cargo', in: 'query', schema: { type: 'integer', default: 720 } },
+            { name: 'minProfit', in: 'query', schema: { type: 'integer', default: 1000 } },
+            { name: 'includeCarriers', in: 'query', schema: { type: 'boolean', default: true } },
+            { name: 'commodity', in: 'query', schema: { type: 'string' } },
+            { name: 'sellFaction', in: 'query', schema: { type: 'string' }, description: 'Filter sell stations by controlling faction for BGS.' },
+            { name: 'limit', in: 'query', schema: { type: 'integer', default: 25 } },
+          ],
+          responses: { 200: { description: 'Top profitable trade routes.' } },
+        },
+      },
     },
   };
 }

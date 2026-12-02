@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ArrowLeft,
   ArrowUpDown,
   Building2,
   Check,
@@ -13,7 +14,7 @@ import {
   Radar,
   Swords,
 } from 'lucide-react';
-import type { NearbySystem, SystemDetail } from '../types';
+import type { NearbySystem, StationMarketItem, SystemDetail } from '../types';
 import {
   distanceFromSol,
   formatDelta,
@@ -35,6 +36,8 @@ type FactionSortKey = 'influence' | 'delta' | 'name';
 interface SystemInspectorProps {
   detail: SystemDetail;
   latestTick: string | null | undefined;
+  backLabel?: string | null;
+  onBack?: () => void;
   isWatched: boolean;
   onToggleWatch: (address: string, name: string) => void;
   onSelectSystem: (address: string) => void;
@@ -46,6 +49,8 @@ const nearbyCache = new Map<string, { data: NearbySystem[]; expiresAt: number }>
 export function SystemInspector({
   detail,
   latestTick,
+  backLabel,
+  onBack,
   isWatched,
   onToggleWatch,
   onSelectSystem,
@@ -59,6 +64,32 @@ export function SystemInspector({
   const [sortAsc, setSortAsc] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedDiscord, setCopiedDiscord] = useState(false);
+  const [activeMarketId, setActiveMarketId] = useState<string | null>(null);
+  const [marketItems, setMarketItems] = useState<StationMarketItem[]>([]);
+  const [marketLoading, setMarketLoading] = useState(false);
+
+  async function toggleStationMarket(marketId: string) {
+    if (activeMarketId === marketId) {
+      setActiveMarketId(null);
+      setMarketItems([]);
+      return;
+    }
+    setActiveMarketId(marketId);
+    setMarketLoading(true);
+    try {
+      const res = await fetch(`/api/stations/${marketId}/market`);
+      if (res.ok) {
+        const json = (await res.json()) as { commodities: StationMarketItem[] };
+        setMarketItems(json.commodities);
+      } else {
+        setMarketItems([]);
+      }
+    } catch {
+      setMarketItems([]);
+    } finally {
+      setMarketLoading(false);
+    }
+  }
 
   const address = detail.system.system_address;
 
@@ -150,6 +181,14 @@ export function SystemInspector({
   return (
     <>
       <div className="entity-banner">
+        {backLabel && onBack ? (
+          <div style={{ marginBlockEnd: '10px' }}>
+            <button type="button" className="banner-btn" onClick={onBack}>
+              <ArrowLeft size={14} strokeWidth={1.75} aria-hidden="true" />
+              <span>Back to {backLabel}</span>
+            </button>
+          </div>
+        ) : null}
         <div className="inspector-hero-top">
           <div>
             <div className="inspector-title-row">
@@ -556,29 +595,116 @@ export function SystemInspector({
                 </caption>
                 <thead>
                   <tr>
-                    <th>Station</th>
+                    <th>Station / Carrier</th>
                     <th>Type</th>
                     <th>Pad</th>
                     <th>Controlling faction</th>
                     <th>Economy</th>
                     <th>Distance</th>
+                    <th>Market</th>
                   </tr>
                 </thead>
                 <tbody>
                   {stations.map((st) => (
                     <tr key={st.market_id}>
-                      <th>{st.name}</th>
+                      <th>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                          <span>{st.name}</span>
+                          {st.is_carrier ? (
+                            <span className="state-pill state-warn">Carrier</span>
+                          ) : null}
+                        </div>
+                      </th>
                       <td>{st.station_type ?? '—'}</td>
                       <td className="mono">{st.max_pad_size ?? '—'}</td>
-                      <td>{st.controlling_faction ?? '—'}</td>
+                      <td>{st.is_carrier ? 'Private Carrier' : (st.controlling_faction ?? '—')}</td>
                       <td>{formatEdToken(st.economy)}</td>
                       <td className="mono">
                         {st.distance_ls !== null ? `${Math.round(st.distance_ls)} ls` : '—'}
+                      </td>
+                      <td>
+                        {(st.market_items ?? 0) > 0 ? (
+                          <button
+                            type="button"
+                            className="link-btn mono"
+                            style={{ fontSize: '0.8rem' }}
+                            onClick={() => void toggleStationMarket(st.market_id)}
+                          >
+                            {activeMarketId === st.market_id
+                              ? 'Hide'
+                              : `${st.market_items} items`}
+                          </button>
+                        ) : (
+                          <span className="muted">—</span>
+                        )}
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
+              {activeMarketId ? (
+                <div className="station-market-panel">
+                  <div className="station-market-head">
+                    <strong>
+                      Live Market —{' '}
+                      {stations.find((s) => s.market_id === activeMarketId)?.name ?? 'Station'}
+                    </strong>
+                    <button
+                      type="button"
+                      className="link-btn"
+                      style={{ fontSize: '0.8rem' }}
+                      onClick={() => {
+                        setActiveMarketId(null);
+                        setMarketItems([]);
+                      }}
+                    >
+                      Close
+                    </button>
+                  </div>
+                  {marketLoading ? (
+                    <p className="muted" style={{ margin: '8px 0', fontSize: '0.84rem' }}>
+                      Loading commodity prices...
+                    </p>
+                  ) : marketItems.length === 0 ? (
+                    <p className="muted" style={{ margin: '8px 0', fontSize: '0.84rem' }}>
+                      No active commodity listings.
+                    </p>
+                  ) : (
+                    <div className="table-wrapper" style={{ maxBlockSize: '360px' }}>
+                      <table className="nearby-table spacious-table">
+                        <thead>
+                          <tr>
+                            <th>Commodity</th>
+                            <th>Buy</th>
+                            <th>Stock</th>
+                            <th>Sell</th>
+                            <th>Demand</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {marketItems.map((m) => (
+                            <tr key={m.commodity_id}>
+                              <th>{m.name}</th>
+                              <td className="mono">
+                                {m.buy_price > 0 ? `${formatNumber(m.buy_price)} Cr` : '—'}
+                              </td>
+                              <td className="mono">
+                                {m.stock > 0 ? formatNumber(m.stock) : '—'}
+                              </td>
+                              <td className="mono">
+                                {m.sell_price > 0 ? `${formatNumber(m.sell_price)} Cr` : '—'}
+                              </td>
+                              <td className="mono">
+                                {m.demand > 0 ? formatNumber(m.demand) : '—'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              ) : null}
             </div>
           )}
         </div>

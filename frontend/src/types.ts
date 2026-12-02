@@ -71,11 +71,76 @@ export interface StationInfo {
   market_id: string;
   name: string;
   station_type: string | null;
+  is_carrier?: number;
+  market_items?: number;
   controlling_faction: string | null;
   economy: string | null;
   max_pad_size: string | null;
   distance_ls: number | null;
   updated_at: string;
+}
+
+export interface CommodityInfo {
+  id: number;
+  symbol: string;
+  name: string;
+}
+
+export interface StationMarketItem {
+  commodity_id: number;
+  symbol: string;
+  name: string;
+  buy_price: number;
+  sell_price: number;
+  stock: number;
+  demand: number;
+  updated_at: string;
+}
+
+export interface MarketBestEntry {
+  market_id: string;
+  station_name: string;
+  station_type: string | null;
+  is_carrier: number;
+  max_pad_size: string | null;
+  distance_ls: number | null;
+  system_address: string;
+  system_name: string;
+  controlling_faction: string | null;
+  buy_price: number;
+  sell_price: number;
+  stock: number;
+  demand: number;
+  distance_ly?: number;
+  updated_at: string;
+}
+
+export interface TradeRouteLeg {
+  market_id: string;
+  station_name: string;
+  station_type: string | null;
+  is_carrier: number;
+  max_pad_size: string | null;
+  distance_ls: number | null;
+  system_address: string;
+  system_name: string;
+  controlling_faction: string | null;
+  price: number;
+  stock?: number;
+  demand?: number;
+  updated_at: string;
+}
+
+export interface TradeRoute {
+  commodity_id: number;
+  commodity_symbol: string;
+  commodity_name: string;
+  profit_per_ton: number;
+  total_profit: number;
+  units: number;
+  hop_ly: number;
+  buy: TradeRouteLeg;
+  sell: TradeRouteLeg;
 }
 
 export interface HistoryPoint {

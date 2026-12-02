@@ -17,7 +17,7 @@ interface ParamSpec {
 
 interface EndpointSpec {
   id: string;
-  group: 'Galaxy & Ticks' | 'Systems' | 'Factions' | 'Conflicts & Squadron';
+  group: 'Galaxy & Ticks' | 'Systems' | 'Factions' | 'Trade' | 'Conflicts & Squadron';
   method: 'GET';
   path: string;
   title: string;
@@ -518,12 +518,224 @@ const ENDPOINTS: EndpointSpec[] = [
   ]
 }`,
   },
+  {
+    id: 'commodities',
+    group: 'Trade',
+    method: 'GET',
+    path: '/api/commodities',
+    title: 'List Commodities',
+    description: 'Lists all commodities currently tracked from EDDN commodity/3 market snapshots.',
+    params: [
+      {
+        name: 'q',
+        in: 'query',
+        type: 'string',
+        placeholder: 'e.g. tritium',
+        description: 'Optional substring filter by name or symbol.',
+      },
+    ],
+    exampleResponse: `{
+  "data": [
+    { "id": 1, "symbol": "tritium", "name": "Tritium" },
+    { "id": 2, "symbol": "gold", "name": "Gold" }
+  ]
+}`,
+  },
+  {
+    id: 'markets-best',
+    group: 'Trade',
+    method: 'GET',
+    path: '/api/markets/best',
+    title: 'Best Buy / Sell Prices',
+    description:
+      'Find lowest buy or highest sell prices for a commodity across NPC stations and Fleet Carriers.',
+    params: [
+      {
+        name: 'commodity',
+        in: 'query',
+        type: 'string',
+        required: true,
+        defaultValue: 'tritium',
+        placeholder: 'tritium',
+        description: 'Commodity symbol, name, or numeric ID.',
+      },
+      {
+        name: 'mode',
+        in: 'query',
+        type: 'enum',
+        defaultValue: 'buy',
+        options: ['buy', 'sell'],
+        description: 'Buy (lowest price) or Sell (highest price).',
+      },
+      {
+        name: 'near',
+        in: 'query',
+        type: 'string',
+        defaultValue: 'Sol',
+        placeholder: 'Sol',
+        description: 'Reference system for distance filtering.',
+      },
+      {
+        name: 'radius',
+        in: 'query',
+        type: 'number (1–250)',
+        defaultValue: '60',
+        placeholder: '60',
+        description: 'Search radius in Ly.',
+      },
+      {
+        name: 'minPad',
+        in: 'query',
+        type: 'enum',
+        defaultValue: 'L',
+        options: ['S', 'M', 'L'],
+        description: 'Minimum landing pad size.',
+      },
+      {
+        name: 'includeCarriers',
+        in: 'query',
+        type: 'enum',
+        defaultValue: 'true',
+        options: ['true', 'false'],
+        description: 'Include Fleet Carrier markets.',
+      },
+      {
+        name: 'faction',
+        in: 'query',
+        type: 'string',
+        placeholder: 'Optional faction name',
+        description: 'Filter by controlling faction (for BGS trade).',
+      },
+    ],
+    exampleResponse: `{
+  "commodity": { "id": 1, "symbol": "tritium", "name": "Tritium" },
+  "mode": "buy",
+  "data": [
+    {
+      "market_id": "3228827136",
+      "station_name": "Abraham Lincoln",
+      "is_carrier": 0,
+      "max_pad_size": "L",
+      "system_name": "Sol",
+      "buy_price": 49850,
+      "stock": 14200,
+      "distance_ly": 0
+    }
+  ]
+}`,
+  },
+  {
+    id: 'markets-routes',
+    group: 'Trade',
+    method: 'GET',
+    path: '/api/markets/routes',
+    title: 'Trade Route Finder',
+    description:
+      'Computes top profitable single-hop commodity routes across NPC stations & Fleet Carriers, with optional BGS sell-faction targeting.',
+    params: [
+      {
+        name: 'near',
+        in: 'query',
+        type: 'string',
+        defaultValue: 'Sol',
+        placeholder: 'Sol',
+        description: 'Center system.',
+      },
+      {
+        name: 'radius',
+        in: 'query',
+        type: 'number (5–150)',
+        defaultValue: '50',
+        placeholder: '50',
+        description: 'Search sphere radius in Ly.',
+      },
+      {
+        name: 'maxHop',
+        in: 'query',
+        type: 'number (1–150)',
+        defaultValue: '40',
+        placeholder: '40',
+        description: 'Maximum Ly between buy and sell systems.',
+      },
+      {
+        name: 'cargo',
+        in: 'query',
+        type: 'integer (1–2000)',
+        defaultValue: '720',
+        placeholder: '720',
+        description: 'Ship cargo capacity in tons.',
+      },
+      {
+        name: 'minPad',
+        in: 'query',
+        type: 'enum',
+        defaultValue: 'L',
+        options: ['S', 'M', 'L'],
+        description: 'Minimum landing pad size.',
+      },
+      {
+        name: 'includeCarriers',
+        in: 'query',
+        type: 'enum',
+        defaultValue: 'true',
+        options: ['true', 'false'],
+        description: 'Include Fleet Carrier markets.',
+      },
+      {
+        name: 'sellFaction',
+        in: 'query',
+        type: 'string',
+        placeholder: 'Optional BGS target faction',
+        description: 'Only sell at stations controlled by this faction.',
+      },
+    ],
+    exampleResponse: `{
+  "origin": { "system_address": "10477373803", "name": "Sol" },
+  "data": [
+    {
+      "commodity_name": "Agronomic Treatment",
+      "profit_per_ton": 27400,
+      "total_profit": 19728000,
+      "units": 720,
+      "hop_ly": 14.2,
+      "buy": { "station_name": "Station A", "system_name": "Sol", "price": 3200, "is_carrier": 0 },
+      "sell": { "station_name": "K4V-91B", "system_name": "Wolf 359", "price": 30600, "is_carrier": 1 }
+    }
+  ]
+}`,
+  },
+  {
+    id: 'station-market',
+    group: 'Trade',
+    method: 'GET',
+    path: '/api/stations/:marketId/market',
+    title: 'Station / Carrier Market',
+    description: 'Returns all active commodity buy/sell prices for a specific station or Fleet Carrier.',
+    params: [
+      {
+        name: 'marketId',
+        in: 'path',
+        type: 'string (64-bit int)',
+        required: true,
+        defaultValue: '3228827136',
+        placeholder: '3228827136',
+        description: 'Elite Dangerous MarketID.',
+      },
+    ],
+    exampleResponse: `{
+  "station": { "market_id": "3228827136", "name": "Abraham Lincoln", "is_carrier": 0 },
+  "commodities": [
+    { "name": "Gold", "buy_price": 0, "sell_price": 47200, "stock": 0, "demand": 4200 }
+  ]
+}`,
+  },
 ];
 
 const GROUPS: EndpointSpec['group'][] = [
   'Galaxy & Ticks',
   'Systems',
   'Factions',
+  'Trade',
   'Conflicts & Squadron',
 ];
 

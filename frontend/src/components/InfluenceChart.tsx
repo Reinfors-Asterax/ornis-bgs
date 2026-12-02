@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { HistoryPoint } from '../types';
 
 const SERIES_COLORS = [
@@ -40,6 +40,11 @@ export function InfluenceChart({
   const [scaleMode, setScaleMode] = useState<ScaleMode>('auto');
   const [soloKey, setSoloKey] = useState<string | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    setSoloKey(null);
+    setHoverIdx(null);
+  }, [history]);
 
   const chart = useMemo(() => {
     if (history.length < 2) return null;

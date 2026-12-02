@@ -8,6 +8,7 @@ import {
   Search,
   Sun,
   Terminal,
+  TrendingUp,
 } from 'lucide-react';
 import type { BgsStats, SystemSummary } from './types';
 import { useWatchlist } from './lib/watchlist';
@@ -17,16 +18,20 @@ import { CommandPalette } from './components/CommandPalette';
 const ExplorerPage = lazy(() =>
   import('./components/ExplorerPage').then((m) => ({ default: m.ExplorerPage }))
 );
+const TradePage = lazy(() =>
+  import('./components/TradePage').then((m) => ({ default: m.TradePage }))
+);
 const ApiDocsPage = lazy(() =>
   import('./components/ApiDocsPage').then((m) => ({ default: m.ApiDocsPage }))
 );
 
-type View = 'landing' | 'explorer' | 'api';
+type View = 'landing' | 'explorer' | 'trade' | 'api';
 type ThemeMode = 'light dark' | 'dark' | 'light';
 
 function parseHash(): { view: View; systemAddress: string | null; factionId: number | null } {
   const hash = window.location.hash.replace(/^#/, '');
   if (hash === 'explorer') return { view: 'explorer', systemAddress: null, factionId: null };
+  if (hash === 'trade') return { view: 'trade', systemAddress: null, factionId: null };
   if (hash === 'api') return { view: 'api', systemAddress: null, factionId: null };
   const sysMatch = hash.match(/^system\/(\d+)$/);
   if (sysMatch) {
@@ -50,15 +55,14 @@ function getInitialTheme(): ThemeMode {
 }
 
 export function App() {
-  const initialRoute = parseHash();
-  const [view, setView] = useState<View>(initialRoute.view);
+  const [route, setRoute] = useState(parseHash);
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [stats, setStats] = useState<BgsStats | null>(null);
   const [recentSystems, setRecentSystems] = useState<SystemSummary[]>([]);
   const [online, setOnline] = useState(true);
-  const [inspectAddress, setInspectAddress] = useState<string | null>(initialRoute.systemAddress);
-  const [inspectFactionId, setInspectFactionId] = useState<number | null>(initialRoute.factionId);
   const [cmdOpen, setCmdOpen] = useState(false);
+
+  const view = route.view;
 
   const {
     watchlist,
@@ -69,8 +73,17 @@ export function App() {
   } = useWatchlist();
 
   const navigate = useCallback((next: View) => {
-    setView(next);
-    window.location.hash = next === 'landing' ? '' : next;
+    if (next === 'landing') {
+      if (window.location.hash !== '') {
+        window.history.pushState(null, '', window.location.pathname + window.location.search);
+      }
+    } else {
+      const targetHash = `#${next}`;
+      if (window.location.hash !== targetHash) {
+        window.location.hash = next;
+      }
+    }
+    setRoute({ view: next, systemAddress: null, factionId: null });
   }, []);
 
   useEffect(() => {
@@ -90,19 +103,15 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const onHash = () => {
-      const parsed = parseHash();
-      setView(parsed.view);
-      if (parsed.systemAddress !== null) {
-        setInspectFactionId(null);
-        setInspectAddress(parsed.systemAddress);
-      } else if (parsed.factionId !== null) {
-        setInspectAddress(null);
-        setInspectFactionId(parsed.factionId);
-      }
+    const onRouteChange = () => {
+      setRoute(parseHash());
     };
-    window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
+    window.addEventListener('hashchange', onRouteChange);
+    window.addEventListener('popstate', onRouteChange);
+    return () => {
+      window.removeEventListener('hashchange', onRouteChange);
+      window.removeEventListener('popstate', onRouteChange);
+    };
   }, []);
 
   useEffect(() => {
@@ -163,22 +172,26 @@ export function App() {
   }, []);
 
   const handleInspectSystem = useCallback((address: string) => {
-    setInspectFactionId(null);
-    setInspectAddress(address);
-    setView('explorer');
-    window.location.hash = `system/${address}`;
+    const targetHash = `#system/${address}`;
+    if (window.location.hash !== targetHash) {
+      window.location.hash = `system/${address}`;
+    }
+    setRoute({ view: 'explorer', systemAddress: address, factionId: null });
   }, []);
 
   const handleInspectFaction = useCallback((id: number) => {
-    setInspectAddress(null);
-    setInspectFactionId(id);
-    setView('explorer');
-    window.location.hash = `faction/${id}`;
+    const targetHash = `#faction/${id}`;
+    if (window.location.hash !== targetHash) {
+      window.location.hash = `faction/${id}`;
+    }
+    setRoute({ view: 'explorer', systemAddress: null, factionId: id });
   }, []);
 
-  const clearInitial = useCallback(() => {
-    setInspectAddress(null);
-    setInspectFactionId(null);
+  const handleClearSelection = useCallback(() => {
+    if (window.location.hash !== '#explorer') {
+      window.location.hash = 'explorer';
+    }
+    setRoute({ view: 'explorer', systemAddress: null, factionId: null });
   }, []);
 
   const ThemeIcon = theme === 'dark' ? Moon : theme === 'light' ? Sun : Monitor;
@@ -230,6 +243,20 @@ export function App() {
                   >
                     <Compass size={15} strokeWidth={1.75} aria-hidden="true" />
                     <span>Explorer</span>
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href="#trade"
+                    className="nav-link"
+                    aria-current={view === 'trade' ? 'page' : undefined}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigate('trade');
+                    }}
+                  >
+                    <TrendingUp size={15} strokeWidth={1.75} aria-hidden="true" />
+                    <span>Trade</span>
                   </a>
                 </li>
                 <li>
@@ -298,15 +325,19 @@ export function App() {
           {view === 'explorer' ? (
             <ExplorerPage
               stats={stats}
-              initialSystemAddress={inspectAddress}
-              initialFactionId={inspectFactionId}
-              onClearInitial={clearInitial}
+              activeSystemAddress={route.systemAddress}
+              activeFactionId={route.factionId}
+              onOpenSystem={handleInspectSystem}
+              onOpenFaction={handleInspectFaction}
+              onClearSelection={handleClearSelection}
               isSystemWatched={isSystemWatched}
               isFactionWatched={isFactionWatched}
               onToggleWatchSystem={toggleSystem}
               onToggleWatchFaction={toggleFaction}
             />
           ) : null}
+
+          {view === 'trade' ? <TradePage onInspectSystem={handleInspectSystem} /> : null}
 
           {view === 'api' ? <ApiDocsPage /> : null}
         </Suspense>

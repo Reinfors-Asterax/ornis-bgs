@@ -66,6 +66,12 @@ export async function initDatabase() {
   );
   await pool.query('CREATE INDEX IF NOT EXISTS idx_conflicts_f1 ON conflicts (faction1_id)');
   await pool.query('CREATE INDEX IF NOT EXISTS idx_conflicts_f2 ON conflicts (faction2_id)');
+  await pool.query(
+    'ALTER TABLE stations ADD COLUMN IF NOT EXISTS is_carrier TINYINT(1) NOT NULL DEFAULT 0'
+  );
+  await pool.query(
+    'CREATE INDEX IF NOT EXISTS idx_stations_carrier ON stations (is_carrier, system_address)'
+  );
 
   const [countCheck] = await pool.query(
     'SELECT COUNT(*) AS nz FROM factions WHERE system_count > 0 LIMIT 1'
@@ -85,11 +91,13 @@ export async function initDatabase() {
 
 export function startHistoryRetentionJob() {
   const days = Math.max(7, Number(process.env.HISTORY_RETENTION_DAYS ?? 90) || 90);
+  const marketDays = Math.max(2, Number(process.env.MARKET_RETENTION_DAYS ?? 7) || 7);
   const batchSize = 10000;
   const maxBatches = 50;
 
   async function prune() {
     let totalPruned = 0;
+    let marketsPruned = 0;
     try {
       for (let i = 0; i < maxBatches; i++) {
         const [result] = await pool.query(
@@ -101,11 +109,24 @@ export function startHistoryRetentionJob() {
         if (affected < batchSize) break;
         await new Promise((r) => setTimeout(r, 50));
       }
+      for (let i = 0; i < maxBatches; i++) {
+        const [result] = await pool.query(
+          'DELETE FROM station_markets WHERE updated_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) LIMIT ?',
+          [marketDays, batchSize]
+        );
+        const affected = Number(result.affectedRows ?? 0);
+        marketsPruned += affected;
+        if (affected < batchSize) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
       if (totalPruned > 0) {
         console.log(`[DB] Pruned ${totalPruned} faction_history rows older than ${days}d`);
       }
+      if (marketsPruned > 0) {
+        console.log(`[DB] Pruned ${marketsPruned} station_markets rows older than ${marketDays}d`);
+      }
     } catch (err) {
-      console.error('[DB] History retention error:', err.message);
+      console.error('[DB] Retention error:', err.message);
     }
   }
 

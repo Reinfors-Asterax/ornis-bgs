@@ -2566,3 +2566,135 @@ tbody tr:last-child td {
   overflow-x: auto;
   white-space: nowrap;
 }
+
+/* Commodity Trading & Station Market UI */
+.trade-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 12px;
+}
+
+.trade-field {
+  display: grid;
+  gap: 5px;
+  font-size: 0.78rem;
+  color: var(--text-2);
+}
+
+.trade-form-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-block-start: 14px;
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--border);
+}
+
+.trade-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.86rem;
+  cursor: pointer;
+}
+
+.trade-route-list {
+  display: grid;
+  gap: 12px;
+}
+
+.trade-route-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 14px 16px;
+  display: grid;
+  gap: 12px;
+}
+
+.trade-route-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.trade-profit-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.82rem;
+}
+
+.trade-legs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+}
+
+@media (max-width: 720px) {
+  .trade-legs {
+    grid-template-columns: 1fr;
+  }
+  .trade-leg-arrow {
+    transform: rotate(90deg);
+    justify-self: center;
+  }
+}
+
+.trade-leg {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  display: grid;
+  gap: 4px;
+}
+
+.trade-leg-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+}
+
+.trade-leg-station {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.9rem;
+}
+
+.trade-leg-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: var(--text-3);
+}
+
+.trade-leg-arrow {
+  color: var(--text-3);
+}
+
+.station-market-panel {
+  border-block-start: 1px solid var(--border);
+  padding: 14px 16px;
+  background: var(--bg);
+}
+
+.station-market-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-block-end: 10px;
+  font-size: 0.9rem;
+}

@@ -38,6 +38,9 @@ export function CommandPalette({
     if (!dialog) return;
 
     if (open) {
+      setQuery('');
+      setDebouncedQuery('');
+      setActiveIndex(0);
       if (!dialog.open) dialog.showModal();
       inputRef.current?.focus();
     } else if (dialog.open) {

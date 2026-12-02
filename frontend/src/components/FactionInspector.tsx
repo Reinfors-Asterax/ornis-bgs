@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  ArrowLeft,
   ArrowUpDown,
   Check,
   ExternalLink,
@@ -30,6 +31,8 @@ type SystemSortKey = 'influence' | 'delta' | 'name' | 'updated';
 
 interface FactionInspectorProps {
   detail: FactionDetail;
+  backLabel?: string | null;
+  onBack?: () => void;
   isWatched: boolean;
   onToggleWatch: (id: number, name: string) => void;
   onSelectSystem: (address: string) => void;
@@ -42,6 +45,8 @@ const factionHistoryCache = new Map<
 
 export function FactionInspector({
   detail,
+  backLabel,
+  onBack,
   isWatched,
   onToggleWatch,
   onSelectSystem,
@@ -137,6 +142,14 @@ export function FactionInspector({
   return (
     <>
       <div className="entity-banner">
+        {backLabel && onBack ? (
+          <div style={{ marginBlockEnd: '10px' }}>
+            <button type="button" className="banner-btn" onClick={onBack}>
+              <ArrowLeft size={14} strokeWidth={1.75} aria-hidden="true" />
+              <span>Back to {backLabel}</span>
+            </button>
+          </div>
+        ) : null}
         <div className="inspector-hero-top">
           <div>
             <div className="inspector-title-row">
