@@ -176,6 +176,10 @@ export function SystemInspector({
   }
 
   const stations = detail.stations ?? [];
+  const nativeCount = useMemo(
+    () => detail.factions.filter((f) => Boolean(f.is_native)).length,
+    [detail.factions]
+  );
   const solDist = distanceFromSol(detail.system.x, detail.system.y, detail.system.z);
 
   return (
@@ -348,6 +352,7 @@ export function SystemInspector({
               <h2 className="analytics-card-title">Faction influence share</h2>
               <span className="mono muted" style={{ fontSize: '0.78rem' }}>
                 {detail.factions.length} / 7 slots
+                {nativeCount > 0 ? ` · ${nativeCount} native` : ''}
               </span>
             </div>
             <FactionDonut factions={detail.factions} onSelectFaction={onSelectFaction} />
@@ -420,13 +425,23 @@ export function SystemInspector({
                   return (
                     <tr key={fac.faction_id}>
                       <th>
-                        <button
-                          type="button"
-                          className="link-btn"
-                          onClick={() => onSelectFaction(fac.faction_id)}
-                        >
-                          {fac.name}
-                        </button>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="link-btn"
+                            onClick={() => onSelectFaction(fac.faction_id)}
+                          >
+                            {fac.name}
+                          </button>
+                          {fac.is_native ? (
+                            <span
+                              className="state-pill state-native"
+                              title="Native faction — cannot retreat from this system"
+                            >
+                              Native
+                            </span>
+                          ) : null}
+                        </div>
                       </th>
                       <td>
                         <div className="inline-bar-cell">

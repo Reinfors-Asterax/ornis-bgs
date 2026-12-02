@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { Readable } from 'node:stream';
 import zlib from 'node:zlib';
 import { initDatabase, pool } from './db.js';
+import { hasRetreatState, matchesSystemName } from './native-faction.js';
 
 const SPANSH_URLS = {
   '1day': 'https://downloads.spansh.co.uk/galaxy_1day.json.gz',
@@ -157,17 +158,24 @@ async function resolveFactions(conn, entries, eventTime) {
   }
 
   if (missing.length > 0) {
-    const ph = missing.map(() => '(?, ?, ?, ?)').join(', ');
+    const ph = missing.map(() => '(?, ?, ?, ?, ?)').join(', ');
     const vals = [];
     for (const m of missing) {
-      vals.push(m.name.slice(0, 128), m.allegiance ?? null, m.government ?? null, eventTime);
+      vals.push(
+        m.name.slice(0, 128),
+        m.allegiance ?? null,
+        m.government ?? null,
+        m.homeSystemAddress ?? null,
+        eventTime
+      );
     }
     await conn.execute(
-      `INSERT INTO factions (name, allegiance, government, updated_at)
+      `INSERT INTO factions (name, allegiance, government, home_system_address, updated_at)
        VALUES ${ph}
        ON DUPLICATE KEY UPDATE
          allegiance = COALESCE(VALUES(allegiance), allegiance),
          government = COALESCE(VALUES(government), government),
+         home_system_address = COALESCE(home_system_address, VALUES(home_system_address)),
          updated_at = GREATEST(updated_at, VALUES(updated_at))`,
       vals
     );
@@ -254,6 +262,11 @@ async function importSystem(sys, rawJson, opts, cutoffMs, stats) {
       name: String(f.name),
       allegiance: f.allegiance ?? null,
       government: f.government ?? null,
+      homeSystemAddress:
+        matchesSystemName(f.name, sys.name) &&
+        !hasRetreatState(f.state, f.activeStates, f.pendingStates)
+          ? systemAddress
+          : null,
     }));
   if (controllingName) {
     factionEntries.push({ name: controllingName, allegiance: null, government: null });

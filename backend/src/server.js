@@ -7,6 +7,7 @@ import cors from 'cors';
 import compression from 'compression';
 import 'dotenv/config';
 import { initDatabase, pool, startHistoryRetentionJob } from './db.js';
+import { isNativeFaction } from './native-faction.js';
 import { buildOpenApiSpec } from './openapi.js';
 import {
   ASTERLYTH_BASE_URL,
@@ -446,6 +447,7 @@ app.get('/api/systems/:address', async (req, res) => {
         ),
         pool.query(
           `SELECT fp.faction_id, f.name, f.allegiance, f.government,
+                  f.home_system_address, f.system_count,
                   fp.influence, fp.state, fp.happiness,
                   fp.active_states, fp.pending_states, fp.recovering_states, fp.updated_at
            FROM faction_presence fp
@@ -498,16 +500,39 @@ app.get('/api/systems/:address', async (req, res) => {
       return;
     }
 
+    const systemRow = sysRows[0];
     const deltas = computeLastDeltas(historyRows, 'faction_id');
-    const enrichedFactions = presenceRows.map((fp) => ({
-      ...fp,
-      faction_id: Number(fp.faction_id),
-      influence_delta: deltas.get(String(fp.faction_id)) ?? null,
-    }));
+    const enrichedFactions = presenceRows.map((fp) => {
+      const native = isNativeFaction({
+        factionName: fp.name,
+        homeSystemAddress: fp.home_system_address,
+        systemAddress: address,
+        systemName: systemRow.name,
+        systemCount: fp.system_count,
+        state: fp.state,
+        activeStates: fp.active_states,
+        pendingStates: fp.pending_states,
+      });
+      return {
+        faction_id: Number(fp.faction_id),
+        name: fp.name,
+        allegiance: fp.allegiance,
+        government: fp.government,
+        influence: fp.influence,
+        influence_delta: deltas.get(String(fp.faction_id)) ?? null,
+        state: fp.state,
+        happiness: fp.happiness,
+        active_states: fp.active_states,
+        pending_states: fp.pending_states,
+        recovering_states: fp.recovering_states,
+        is_native: native ? 1 : 0,
+        updated_at: fp.updated_at,
+      };
+    });
 
     setPublicCache(res, 10, 15);
     res.json({
-      system: sysRows[0],
+      system: systemRow,
       factions: enrichedFactions,
       conflicts: conflictRows,
       stations: stationRows.map((st) => ({
@@ -683,6 +708,7 @@ app.get('/api/factions/:id', async (req, res) => {
       return;
     }
 
+    const factionRow = factionRows[0];
     const deltas = computeLastDeltas(recentHistoryRows, 'system_address');
     let controlledSystems = 0;
     let controlledPopulation = 0;
@@ -699,16 +725,38 @@ app.get('/api/factions/:id', async (req, res) => {
       }
       const st = row.state || 'None';
       stateCounts[st] = (stateCounts[st] ?? 0) + 1;
+      const native = isNativeFaction({
+        factionName: factionRow.name,
+        homeSystemAddress: factionRow.home_system_address,
+        systemAddress: row.system_address,
+        systemName: row.system_name,
+        systemCount: presenceRows.length,
+        state: row.state,
+        activeStates: row.active_states,
+        pendingStates: row.pending_states,
+      });
       return {
         ...row,
         is_controlling: isCtrl,
+        is_native: native ? 1 : 0,
         influence_delta: deltas.get(String(row.system_address)) ?? null,
       };
     });
 
+    const derivedNative =
+      !factionRow.home_system_address
+        ? enrichedSystems.find((s) => s.is_native === 1) ?? null
+        : null;
+
     setPublicCache(res, 10, 15);
     res.json({
-      faction: { ...factionRows[0], id: Number(factionRows[0].id) },
+      faction: {
+        ...factionRow,
+        id: Number(factionRow.id),
+        home_system_address:
+          factionRow.home_system_address ?? derivedNative?.system_address ?? null,
+        home_system_name: factionRow.home_system_name ?? derivedNative?.system_name ?? null,
+      },
       summary: {
         total_systems: presenceRows.length,
         controlled_systems: controlledSystems,

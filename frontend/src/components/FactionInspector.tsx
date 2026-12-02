@@ -183,7 +183,21 @@ export function FactionInspector({
               {detail.faction.home_system_name ? (
                 <>
                   <span>·</span>
-                  <span>Home: {detail.faction.home_system_name}</span>
+                  <span>
+                    Home:{' '}
+                    {detail.faction.home_system_address ? (
+                      <button
+                        type="button"
+                        className="link-btn"
+                        style={{ fontSize: 'inherit' }}
+                        onClick={() => onSelectSystem(detail.faction.home_system_address!)}
+                      >
+                        {detail.faction.home_system_name}
+                      </button>
+                    ) : (
+                      detail.faction.home_system_name
+                    )}
+                  </span>
                 </>
               ) : null}
               <span>·</span>
@@ -328,6 +342,14 @@ export function FactionInspector({
                           {sys.system_name}
                         </button>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                          {sys.is_native ? (
+                            <span
+                              className="state-pill state-native"
+                              title="Native home system — cannot retreat here"
+                            >
+                              Native
+                            </span>
+                          ) : null}
                           {sys.is_controlling ? (
                             <span className="state-pill state-ok">Controlling</span>
                           ) : null}
@@ -463,7 +485,7 @@ export function FactionInspector({
                   return (
                     <tr key={s.system_address}>
                       <th>
-                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                           <button
                             type="button"
                             className="link-btn"
@@ -471,6 +493,14 @@ export function FactionInspector({
                           >
                             {s.system_name}
                           </button>
+                          {s.is_native ? (
+                            <span
+                              className="state-pill state-native"
+                              title="Native home system — cannot retreat here"
+                            >
+                              Native
+                            </span>
+                          ) : null}
                           {s.is_controlling ? (
                             <span className="state-pill state-ok">Control</span>
                           ) : null}

@@ -1037,6 +1037,12 @@ body {
   color: var(--err);
 }
 
+.state-native {
+  background: rgb(91 156 246 / 0.14);
+  color: #7bb3fa;
+  border: 1px solid rgb(91 156 246 / 0.28);
+}
+
 /* Chart */
 .chart-box {
   border: 1px solid var(--border);

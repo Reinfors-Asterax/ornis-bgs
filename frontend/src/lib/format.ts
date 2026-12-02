@@ -164,7 +164,7 @@ export function getSystemBgsAlerts(
         tone: 'ok',
         label: `Expansion threshold: ${f.name} (${pct.toFixed(1)}%)`,
       });
-    } else if (pct > 0 && pct <= 2.5) {
+    } else if (!f.is_native && pct > 0 && pct <= 2.5) {
       alerts.push({
         kind: 'retreat',
         tone: 'danger',
@@ -255,7 +255,8 @@ export function formatDiscordSummary(detail: SystemDetail, latestTick?: string |
         .filter(Boolean)
         .join(' · ');
       const extraTxt = extraStates ? ` [${extraStates}]` : '';
-      return `• \`${pct}%\`${deltaTxt} **${f.name}** — ${f.state}${extraTxt}`;
+      const nativeTxt = f.is_native ? ' (Native)' : '';
+      return `• \`${pct}%\`${deltaTxt} **${f.name}**${nativeTxt} — ${f.state}${extraTxt}`;
     }),
   ];
 

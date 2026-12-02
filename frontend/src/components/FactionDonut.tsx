@@ -119,6 +119,15 @@ export function FactionDonut({ factions, onSelectFaction }: FactionDonutProps) {
                 aria-hidden="true"
               />
               <span className="donut-row-name">{seg.fac.name}</span>
+              {seg.fac.is_native ? (
+                <span
+                  className="state-pill state-native"
+                  style={{ fontSize: '0.68rem', padding: '1px 6px', flexShrink: 0 }}
+                  title="Native faction — cannot retreat from this system"
+                >
+                  Native
+                </span>
+              ) : null}
             </span>
             <span className="mono donut-row-pct">{seg.pct.toFixed(1)}%</span>
           </button>

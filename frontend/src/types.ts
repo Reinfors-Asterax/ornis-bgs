@@ -50,6 +50,7 @@ export interface FactionPresence {
   active_states?: FactionStateTag[] | string | null;
   pending_states?: FactionStateTag[] | string | null;
   recovering_states?: FactionStateTag[] | string | null;
+  is_native?: number;
   updated_at: string;
 }
 
@@ -184,6 +185,7 @@ export interface FactionSystemPresence {
   pending_states?: FactionStateTag[] | string | null;
   recovering_states?: FactionStateTag[] | string | null;
   is_controlling: number;
+  is_native?: number;
   updated_at: string;
 }
 

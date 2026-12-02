@@ -2,6 +2,7 @@ import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import * as zmq from 'zeromq';
 import { pool } from './db.js';
+import { hasRetreatState, matchesSystemName } from './native-faction.js';
 
 const inflateAsync = promisify(zlib.inflate);
 
@@ -225,22 +226,46 @@ function computePayloadHash(msg, controllingName) {
   return `${controllingName ?? ''}#${msg.Population ?? 0}#${factions}#${conflicts}`;
 }
 
-async function resolveFactionIds(conn, factions, controllingName, eventTime) {
+async function resolveFactionIds(
+  conn,
+  factions,
+  controllingName,
+  eventTime,
+  systemAddress = null,
+  systemName = null
+) {
   const factionIdByName = new Map();
   const missing = [];
 
   const allEntries = [];
   for (const f of factions) {
     if (f?.Name) {
+      const homeAddr =
+        systemAddress &&
+        systemName &&
+        matchesSystemName(f.Name, systemName) &&
+        !hasRetreatState(f.FactionState, f.ActiveStates, f.PendingStates)
+          ? systemAddress
+          : null;
       allEntries.push({
         name: f.Name,
         allegiance: f.Allegiance ?? null,
         government: cleanEdToken(f.Government),
+        homeSystemAddress: homeAddr,
       });
     }
   }
   if (controllingName && !allEntries.some((e) => e.name === controllingName)) {
-    allEntries.push({ name: controllingName, allegiance: null, government: null });
+    const homeAddr =
+      systemAddress && systemName && matchesSystemName(controllingName, systemName)
+        ? systemAddress
+        : null;
+    allEntries.push({
+      name: controllingName,
+      allegiance: null,
+      government: null,
+      homeSystemAddress: homeAddr,
+    });
   }
 
   for (const entry of allEntries) {
@@ -253,17 +278,18 @@ async function resolveFactionIds(conn, factions, controllingName, eventTime) {
   }
 
   if (missing.length > 0) {
-    const placeholders = missing.map(() => '(?, ?, ?, ?)').join(', ');
+    const placeholders = missing.map(() => '(?, ?, ?, ?, ?)').join(', ');
     const values = [];
     for (const m of missing) {
-      values.push(m.name, m.allegiance, m.government, eventTime);
+      values.push(m.name, m.allegiance, m.government, m.homeSystemAddress, eventTime);
     }
     await conn.execute(
-      `INSERT INTO factions (name, allegiance, government, updated_at)
+      `INSERT INTO factions (name, allegiance, government, home_system_address, updated_at)
        VALUES ${placeholders}
        ON DUPLICATE KEY UPDATE
          allegiance = COALESCE(VALUES(allegiance), allegiance),
          government = COALESCE(VALUES(government), government),
+         home_system_address = COALESCE(home_system_address, VALUES(home_system_address)),
          updated_at = GREATEST(updated_at, VALUES(updated_at))`,
       values
     );
@@ -638,7 +664,9 @@ async function processBgsMessage(payload, rawText) {
       conn,
       msg.Factions,
       controllingName,
-      eventTime
+      eventTime,
+      systemAddress,
+      msg.StarSystem
     );
 
     const controllingFactionId = controllingName
