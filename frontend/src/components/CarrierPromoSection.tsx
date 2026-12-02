@@ -354,12 +354,18 @@ export function CarrierPromoSection({
         <div className="promo-grid">
           {promotions.map((p) => {
             const isLoadingOrder = p.order_type === 'loading';
-            const price = isLoadingOrder ? p.sell_price : p.buy_price;
-            const qty = isLoadingOrder ? p.demand : p.stock;
+            const primaryPrice = isLoadingOrder ? p.sell_price : p.buy_price;
+            const fallbackPrice = isLoadingOrder ? p.buy_price : p.sell_price;
+            const price = primaryPrice > 0 ? primaryPrice : fallbackPrice;
+            const primaryQty = isLoadingOrder ? p.demand : p.stock;
+            const fallbackQty = isLoadingOrder ? p.stock : p.demand;
+            const qty = primaryQty > 0 ? primaryQty : fallbackQty;
+
             return (
-              <div key={p.id} className="promo-card">
+              <article key={p.id} className="promo-card">
                 <div className="promo-card-top">
-                  <div className="promo-card-title-row">
+                  <strong className="promo-card-commodity">{p.commodity_name}</strong>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
                     <span
                       className={
                         isLoadingOrder ? 'state-pill state-ok' : 'state-pill state-warn'
@@ -367,44 +373,50 @@ export function CarrierPromoSection({
                     >
                       {isLoadingOrder ? 'Loading' : 'Unloading'}
                     </span>
-                    <strong className="promo-card-commodity">{p.commodity_name}</strong>
+                    {user && user.id === p.user_id ? (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        style={{ inlineSize: '24px', blockSize: '24px' }}
+                        title="Remove promotion"
+                        aria-label="Remove promotion"
+                        onClick={() => void deletePromotion(p.id)}
+                      >
+                        <Trash2 size={12} aria-hidden="true" />
+                      </button>
+                    ) : null}
                   </div>
-                  {user && user.id === p.user_id ? (
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      style={{ inlineSize: '26px', blockSize: '26px', flexShrink: 0 }}
-                      title="Remove promotion"
-                      aria-label="Remove promotion"
-                      onClick={() => void deletePromotion(p.id)}
-                    >
-                      <Trash2 size={13} aria-hidden="true" />
-                    </button>
-                  ) : null}
                 </div>
 
-                <div className="promo-card-price mono">
-                  <span className="promo-card-rate">
-                    {price > 0 ? `${formatNumber(price)} Cr/t` : 'Live market price'}
-                  </span>
-                  <span className="muted promo-card-qty">
-                    {qty > 0
-                      ? `${formatNumber(qty)} t ${isLoadingOrder ? 'demand' : 'stock'}`
-                      : 'EDDN synced'}
-                  </span>
-                </div>
+                {price > 0 || qty > 0 ? (
+                  <div className="promo-card-metrics">
+                    {price > 0 ? (
+                      <span className="promo-card-rate mono">
+                        {formatNumber(price)} <span className="muted" style={{ fontSize: '0.78rem', fontWeight: 400 }}>Cr/t</span>
+                      </span>
+                    ) : null}
+                    {qty > 0 ? (
+                      <span className="promo-card-qty muted">
+                        <span className="mono">{formatNumber(qty)}t</span>{' '}
+                        {isLoadingOrder ? 'needed' : 'available'}
+                      </span>
+                    ) : null}
+                  </div>
+                ) : (
+                  <p className="promo-card-stale muted">
+                    Market order awaiting next EDDN tick
+                  </p>
+                )}
 
                 <div className="promo-card-carrier">
                   <div className="promo-card-carrier-row">
-                    <strong className="mono promo-card-callsign">{p.carrier_name}</strong>
+                    <span className="mono promo-card-callsign">{p.carrier_name}</span>
                     {p.owner_verified ? (
-                      <span
-                        className="state-pill state-ok promo-verified-pill"
-                        title="Verified Fleet Carrier Owner"
-                      >
-                        <BadgeCheck size={11} aria-hidden="true" />
-                        <span>Verified</span>
-                      </span>
+                      <BadgeCheck
+                        size={14}
+                        style={{ color: 'var(--accent)', flexShrink: 0 }}
+                        aria-label="Verified Fleet Carrier Owner"
+                      />
                     ) : null}
                   </div>
                   <button
@@ -421,11 +433,11 @@ export function CarrierPromoSection({
 
                 <div className="promo-card-foot muted">
                   <span>CMDR {p.username}</span>
-                  <span className="mono" title={formatUtcTime(p.market_updated_at ?? p.created_at)}>
+                  <span title={formatUtcTime(p.market_updated_at ?? p.created_at)}>
                     {formatRelativeTime(p.market_updated_at ?? p.created_at)}
                   </span>
                 </div>
-              </div>
+              </article>
             );
           })}
         </div>

@@ -3512,9 +3512,9 @@ select.api-param-input option {
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--surface);
-  padding: 15px 16px;
+  padding: 16px 18px;
   display: grid;
-  gap: 11px;
+  gap: 10px;
   align-content: start;
   transition: border-color 140ms ease;
 }
@@ -3524,68 +3524,65 @@ select.api-param-input option {
 }
 
 .promo-card-top,
-.promo-card-price,
 .promo-card-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-}
-
-.promo-card-title-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-inline-size: 0;
+  gap: 10px;
 }
 
 .promo-card-commodity {
-  font-size: 0.98rem;
+  font-size: 1.04rem;
   font-weight: 600;
+  letter-spacing: -0.01em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.promo-card-price {
-  padding: 8px 11px;
-  border-radius: 8px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  font-size: 0.88rem;
+.promo-card-metrics {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.promo-card-rate {
+  font-size: 1.12rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  color: var(--text);
 }
 
 .promo-card-qty {
-  font-size: 0.76rem;
-  font-weight: 500;
+  font-size: 0.8rem;
   white-space: nowrap;
+}
+
+.promo-card-stale {
+  margin: 0;
+  font-size: 0.8rem;
 }
 
 .promo-card-carrier {
   display: grid;
-  gap: 5px;
+  gap: 4px;
+  padding-block-start: 6px;
+  border-block-start: 1px solid var(--border);
   font-size: 0.84rem;
 }
 
 .promo-card-carrier-row {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .promo-card-callsign {
+  font-weight: 600;
   white-space: nowrap;
   letter-spacing: 0.02em;
-}
-
-.promo-verified-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
 }
 
 .promo-card-system {
@@ -3606,9 +3603,8 @@ select.api-param-input option {
 }
 
 .promo-card-foot {
-  font-size: 0.75rem;
-  padding-block-start: 8px;
-  border-block-start: 1px solid var(--border);
+  font-size: 0.74rem;
+  padding-block-start: 6px;
 }
 
 /* Explorer Live Directory */

@@ -109,6 +109,7 @@ interface NavTrailItem {
 
 interface ExplorerPageProps {
   stats: BgsStats | null;
+  initialSystems?: SystemSummary[];
   activeSystemAddress: string | null;
   activeFactionId: number | null;
   onOpenSystem: (address: string) => void;
@@ -122,6 +123,7 @@ interface ExplorerPageProps {
 
 export function ExplorerPage({
   stats,
+  initialSystems = [],
   activeSystemAddress,
   activeFactionId,
   onOpenSystem,
@@ -142,11 +144,11 @@ export function ExplorerPage({
   const [conflictType, setConflictType] = useState('');
   const [filtersOpen, setFiltersOpen] = useState(false);
 
-  const [systemResults, setSystemResults] = useState<SystemSummary[]>([]);
+  const [systemResults, setSystemResults] = useState<SystemSummary[]>(initialSystems);
   const [nearOriginName, setNearOriginName] = useState<string | null>(null);
   const [factionResults, setFactionResults] = useState<FactionSummary[]>([]);
   const [conflicts, setConflicts] = useState<Conflict[]>([]);
-  const [hasMore, setHasMore] = useState(false);
+  const [hasMore, setHasMore] = useState(initialSystems.length >= 24);
   const [loadingMore, setLoadingMore] = useState(false);
   const [resultsOpen, setResultsOpen] = useState(false);
   const [searching, setSearching] = useState(false);
@@ -390,6 +392,15 @@ export function ExplorerPage({
     const near = debouncedNear;
 
     async function runQuery() {
+      // Seed default systems directory instantly from App-level preloaded systems
+      if (mode === 'systems' && !q && !near && !stateFilter && initialSystems.length > 0) {
+        setSystemResults(initialSystems);
+        setNearOriginName(null);
+        setHasMore(initialSystems.length >= 24);
+        setSearching(false);
+        return;
+      }
+
       const searchKey =
         mode === 'systems'
           ? `sys:${q.toLowerCase()}:${stateFilter}:${near.toLowerCase()}:${radiusLy || '30'}`
@@ -833,7 +844,9 @@ export function ExplorerPage({
               </div>
             ) : null}
             <div className="search-results-grid" aria-label="Search results">
-              {searching ? (
+              {searching &&
+            ((mode === 'systems' && systemResults.length === 0) ||
+              (mode === 'factions' && factionResults.length === 0)) ? (
                 <p className="muted" style={{ margin: '4px 0', fontSize: '0.86rem' }}>
                   Searching...
                 </p>
@@ -949,7 +962,7 @@ export function ExplorerPage({
           />
         ) : mode === 'conflicts' ? (
           <div className="inspector-card">
-            {searching ? (
+            {searching && conflicts.length === 0 ? (
               <div className="skeleton-stack">
                 <div className="skeleton-line" />
                 <div className="skeleton-line" />
@@ -1052,7 +1065,9 @@ export function ExplorerPage({
               ) : null}
             </div>
 
-            {searching ? (
+            {searching &&
+            ((mode === 'systems' && systemResults.length === 0) ||
+              (mode === 'factions' && factionResults.length === 0)) ? (
               <div className="explorer-dir-grid">
                 {Array.from({ length: 9 }).map((_, idx) => (
                   <div

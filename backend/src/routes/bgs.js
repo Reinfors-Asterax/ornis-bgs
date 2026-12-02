@@ -171,8 +171,9 @@ router.get('/api/systems', async (req, res) => {
         }
       : { data: rows, offset, limit, hasMore };
 
-    if (cacheKey) setCached(cacheKey, payload, 15000);
-    setPublicCache(res, 10, 15);
+    const isDefaultList = !q && !state && !near && offset === 0;
+    if (cacheKey) setCached(cacheKey, payload, isDefaultList ? 30000 : 15000);
+    setPublicCache(res, isDefaultList ? 20 : 10, isDefaultList ? 45 : 15);
     res.json(payload);
   } catch (err) {
     console.error('[API] /api/systems error:', err.message);
@@ -705,8 +706,8 @@ router.get('/api/conflicts', async (req, res) => {
     const rows = hasMore ? rawRows.slice(0, limit) : rawRows;
 
     const payload = { data: rows, offset, limit, hasMore };
-    if (cacheKey) setCached(cacheKey, payload, 15000);
-    setPublicCache(res, 10, 15);
+    if (cacheKey) setCached(cacheKey, payload, 20000);
+    setPublicCache(res, 15, 30);
     res.json(payload);
   } catch (err) {
     console.error('[API] /api/conflicts error:', err.message);

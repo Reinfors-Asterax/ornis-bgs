@@ -183,7 +183,7 @@ export function App() {
       try {
         const [statsRes, sysRes] = await Promise.all([
           fetch('/api/stats'),
-          fetch('/api/systems?limit=10'),
+          fetch('/api/systems?limit=24'),
         ]);
         if (!active) return;
         if (!statsRes.ok || !sysRes.ok) {
@@ -431,6 +431,7 @@ export function App() {
           {view === 'explorer' ? (
             <ExplorerPage
               stats={stats}
+              initialSystems={recentSystems}
               activeSystemAddress={route.systemAddress}
               activeFactionId={route.factionId}
               onOpenSystem={handleInspectSystem}

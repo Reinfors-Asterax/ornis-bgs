@@ -108,7 +108,40 @@ export function ensureDatabaseInitialized() {
   return initPromise;
 }
 
+async function isSchemaUpToDate() {
+  try {
+    // Single-query metadata-cache probe on 1 connection (avoids information_schema scans & extra handshakes)
+    await pool.query(
+      `SELECT 1 FROM
+         (SELECT system_count FROM factions LIMIT 0) _f,
+         (SELECT is_carrier FROM stations LIMIT 0) _s,
+         (SELECT discord_webhook_url, discord_notify_jumps FROM carrier_settings LIMIT 0) _cs,
+         (SELECT user_id FROM user_edmc_tokens LIMIT 0) _et,
+         (SELECT id FROM carrier_recovery_challenges LIMIT 0) _rc
+       LIMIT 0`
+    );
+    return true;
+  } catch (err) {
+    if (
+      err?.code === 'ER_BAD_DB_ERROR' ||
+      err?.errno === 1049 ||
+      err?.code === 'ER_NO_SUCH_TABLE' ||
+      err?.errno === 1146 ||
+      err?.code === 'ER_BAD_FIELD_ERROR' ||
+      err?.errno === 1054
+    ) {
+      return false;
+    }
+    throw err;
+  }
+}
+
 export async function initDatabase() {
+  // Fast path: 1 query on 1 connection when DB, tables & latest columns already exist
+  if (await isSchemaUpToDate()) {
+    return;
+  }
+
   await ensureDatabaseExists();
 
   const schemaPath = path.resolve(__dirname, '../../db/schema.sql');
@@ -120,21 +153,25 @@ export async function initDatabase() {
   }
 
   // Safe additive column & index checks for existing databases (MySQL & MariaDB compatible)
-  await ensureColumn('factions', 'is_player_faction', 'TINYINT(1) DEFAULT NULL');
-  await ensureColumn('factions', 'home_system_address', 'BIGINT UNSIGNED DEFAULT NULL');
-  await ensureColumn('factions', 'system_count', 'INT UNSIGNED NOT NULL DEFAULT 0');
-  await ensureIndex('factions', 'idx_factions_sys_count', 'system_count');
-  await ensureIndex('systems', 'idx_systems_coords', 'x, y, z');
-  await ensureIndex('systems', 'idx_systems_allegiance_updated', 'allegiance, updated_at');
-  await ensureIndex('faction_presence', 'idx_presence_state_sys', 'state, system_address');
-  await ensureIndex('conflicts', 'idx_conflicts_updated', 'updated_at');
-  await ensureIndex('conflicts', 'idx_conflicts_type_updated', 'war_type, updated_at');
-  await ensureIndex('conflicts', 'idx_conflicts_f1', 'faction1_id');
-  await ensureIndex('conflicts', 'idx_conflicts_f2', 'faction2_id');
-  await ensureColumn('stations', 'is_carrier', 'TINYINT(1) NOT NULL DEFAULT 0');
-  await ensureIndex('stations', 'idx_stations_carrier', 'is_carrier, system_address');
-  await ensureColumn('carrier_settings', 'discord_webhook_url', "VARCHAR(255) DEFAULT ''");
-  await ensureColumn('carrier_settings', 'discord_notify_jumps', 'TINYINT(1) NOT NULL DEFAULT 1');
+  await Promise.all([
+    ensureColumn('factions', 'is_player_faction', 'TINYINT(1) DEFAULT NULL'),
+    ensureColumn('factions', 'home_system_address', 'BIGINT UNSIGNED DEFAULT NULL'),
+    ensureColumn('factions', 'system_count', 'INT UNSIGNED NOT NULL DEFAULT 0'),
+    ensureColumn('stations', 'is_carrier', 'TINYINT(1) NOT NULL DEFAULT 0'),
+    ensureColumn('carrier_settings', 'discord_webhook_url', "VARCHAR(255) DEFAULT ''"),
+    ensureColumn('carrier_settings', 'discord_notify_jumps', 'TINYINT(1) NOT NULL DEFAULT 1'),
+  ]);
+  await Promise.all([
+    ensureIndex('factions', 'idx_factions_sys_count', 'system_count'),
+    ensureIndex('systems', 'idx_systems_coords', 'x, y, z'),
+    ensureIndex('systems', 'idx_systems_allegiance_updated', 'allegiance, updated_at'),
+    ensureIndex('faction_presence', 'idx_presence_state_sys', 'state, system_address'),
+    ensureIndex('conflicts', 'idx_conflicts_updated', 'updated_at'),
+    ensureIndex('conflicts', 'idx_conflicts_type_updated', 'war_type, updated_at'),
+    ensureIndex('conflicts', 'idx_conflicts_f1', 'faction1_id'),
+    ensureIndex('conflicts', 'idx_conflicts_f2', 'faction2_id'),
+    ensureIndex('stations', 'idx_stations_carrier', 'is_carrier, system_address'),
+  ]);
 
   const [countCheck] = await pool.query(
     'SELECT COUNT(*) AS nz FROM factions WHERE system_count > 0 LIMIT 1'
