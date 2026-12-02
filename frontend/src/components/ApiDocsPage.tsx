@@ -1365,41 +1365,48 @@ export function ApiDocsPage() {
             </button>
           </div>
 
-          <div className="api-ai-kit-controls">
-            <label className="trade-field">
-              <span>What are you building?</span>
-              <select
-                className="api-param-input"
-                value={aiPreset}
-                onChange={(e) => setAiPreset(e.target.value as AiPresetId)}
-              >
-                {AI_PRESETS.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="trade-field">
-              <span>Target stack</span>
-              <select
-                className="api-param-input"
-                value={aiStack}
-                onChange={(e) => setAiStack(e.target.value as AiStackId)}
-              >
-                {AI_STACKS.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+          <div className="api-ai-kit-section">
+            <span className="api-ai-kit-label">What are you building?</span>
+            <div className="api-ai-preset-grid" role="radiogroup" aria-label="What are you building?">
+              {AI_PRESETS.map((p) => {
+                const active = aiPreset === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className={active ? 'api-ai-preset-card active' : 'api-ai-preset-card'}
+                    onClick={() => setAiPreset(p.id)}
+                  >
+                    <span className="api-ai-preset-title">{p.label}</span>
+                    <span className="api-ai-preset-desc">{p.summary}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          <p className="muted" style={{ margin: 0, fontSize: '0.8rem' }}>
-            {AI_PRESETS.find((p) => p.id === aiPreset)?.summary}
-          </p>
+          <div className="api-ai-kit-section">
+            <span className="api-ai-kit-label">Target stack</span>
+            <div className="api-ai-stack-row" role="radiogroup" aria-label="Target stack">
+              {AI_STACKS.map((s) => {
+                const active = aiStack === s.id;
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className={active ? 'api-ai-stack-pill active' : 'api-ai-stack-pill'}
+                    onClick={() => setAiStack(s.id)}
+                  >
+                    {s.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           <div className="code-shell">
             <div className="code-shell-head">
