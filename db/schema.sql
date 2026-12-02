@@ -242,3 +242,43 @@ CREATE TABLE IF NOT EXISTS carrier_settings (
     FOREIGN KEY (user_id) REFERENCES users (id)
     ON DELETE CASCADE
 ) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS carrier_eddn_meta (
+  market_id BIGINT UNSIGNED NOT NULL,
+  services JSON DEFAULT NULL,
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (market_id),
+  CONSTRAINT fk_carrier_eddn_meta_station
+    FOREIGN KEY (market_id) REFERENCES stations (market_id)
+    ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS user_recovery_keys (
+  user_id INT UNSIGNED NOT NULL,
+  key_hash CHAR(64) NOT NULL,
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (user_id),
+  UNIQUE KEY uq_recovery_key_hash (key_hash),
+  CONSTRAINT fk_recovery_keys_user
+    FOREIGN KEY (user_id) REFERENCES users (id)
+    ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS carrier_recovery_challenges (
+  id CHAR(32) NOT NULL,
+  user_id INT UNSIGNED NOT NULL,
+  market_id BIGINT UNSIGNED NOT NULL,
+  callsign VARCHAR(128) NOT NULL,
+  challenge_commodity VARCHAR(64) NOT NULL,
+  challenge_price INT UNSIGNED NOT NULL,
+  expires_at DATETIME(3) NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_carrier_recovery_expires (expires_at),
+  CONSTRAINT fk_carrier_recovery_user
+    FOREIGN KEY (user_id) REFERENCES users (id)
+    ON DELETE CASCADE,
+  CONSTRAINT fk_carrier_recovery_station
+    FOREIGN KEY (market_id) REFERENCES stations (market_id)
+    ON DELETE CASCADE
+) ENGINE=InnoDB;

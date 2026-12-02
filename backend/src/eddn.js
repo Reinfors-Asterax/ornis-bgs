@@ -283,6 +283,37 @@ async function resolveFactionIds(conn, factions, controllingName, eventTime) {
   return factionIdByName;
 }
 
+const CARRIER_SERVICE_MAP = {
+  refuel: 'refuel',
+  repair: 'repair',
+  rearm: 'rearm',
+  shipyard: 'shipyard',
+  outfitting: 'outfitting',
+  exploration: 'universal_cartographics',
+  vistagenomics: 'vista_genomics',
+  pioneersupplies: 'pioneer_supplies',
+  facilitator: 'redemption',
+  bartender: 'bartender',
+  blackmarket: 'black_market',
+};
+
+let eddnMetaTableReady = false;
+async function ensureCarrierEddnMetaTable(conn) {
+  if (eddnMetaTableReady) return;
+  await conn.execute(`
+    CREATE TABLE IF NOT EXISTS carrier_eddn_meta (
+      market_id BIGINT UNSIGNED NOT NULL,
+      services JSON DEFAULT NULL,
+      updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+      PRIMARY KEY (market_id),
+      CONSTRAINT fk_carrier_eddn_meta_station
+        FOREIGN KEY (market_id) REFERENCES stations (market_id)
+        ON DELETE CASCADE
+    ) ENGINE=InnoDB
+  `);
+  eddnMetaTableReady = true;
+}
+
 async function upsertStation(conn, systemAddress, marketId, msg, eventTime) {
   if (!marketId || !msg.StationName) return;
   const carrier = isCarrierStation(msg.StationName, msg.StationType);
@@ -326,6 +357,25 @@ async function upsertStation(conn, systemAddress, marketId, msg, eventTime) {
       eventTime,
     ]
   );
+
+  if (carrier && Array.isArray(msg.StationServices) && msg.StationServices.length > 0) {
+    const normalized = [
+      ...new Set(
+        msg.StationServices.map((s) => CARRIER_SERVICE_MAP[String(s).toLowerCase()]).filter(Boolean)
+      ),
+    ];
+    if (normalized.length > 0) {
+      await ensureCarrierEddnMetaTable(conn);
+      await conn.execute(
+        `INSERT INTO carrier_eddn_meta (market_id, services, updated_at)
+         VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           services = VALUES(services),
+           updated_at = GREATEST(updated_at, VALUES(updated_at))`,
+        [marketId, JSON.stringify(normalized), eventTime]
+      );
+    }
+  }
 }
 
 async function processStationOnlyMessage(msg, systemAddress, marketId, eventTime) {

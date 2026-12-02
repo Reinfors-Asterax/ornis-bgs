@@ -332,5 +332,6 @@ export interface DashboardCarrier {
   market_items: number;
   active_promotions: number;
   eddn_updated_at: string | null;
+  eddn_services: string[];
   settings: CarrierSettings;
 }

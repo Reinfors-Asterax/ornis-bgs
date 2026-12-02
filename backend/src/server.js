@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,11 +14,14 @@ import {
   clearSessionCookie,
   createSession,
   deleteSession,
+  generateRecoveryKey,
   getSessionUser,
   hashPassword,
+  normalizeRecoveryKey,
   parseCookies,
   requireAuth,
   setSessionCookie,
+  sha256Hex,
   verifyAsterlythToken,
   verifyPassword,
 } from './auth.js';
@@ -1373,6 +1377,57 @@ app.get('/api/auth/me', async (req, res) => {
   }
 });
 
+let recoveryTablesReady = false;
+async function ensureRecoveryTables() {
+  if (recoveryTablesReady) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS user_recovery_keys (
+      user_id INT UNSIGNED NOT NULL,
+      key_hash CHAR(64) NOT NULL,
+      updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+      PRIMARY KEY (user_id),
+      UNIQUE KEY uq_recovery_key_hash (key_hash),
+      CONSTRAINT fk_recovery_keys_user
+        FOREIGN KEY (user_id) REFERENCES users (id)
+        ON DELETE CASCADE
+    ) ENGINE=InnoDB
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS carrier_recovery_challenges (
+      id CHAR(32) NOT NULL,
+      user_id INT UNSIGNED NOT NULL,
+      market_id BIGINT UNSIGNED NOT NULL,
+      callsign VARCHAR(128) NOT NULL,
+      challenge_commodity VARCHAR(64) NOT NULL,
+      challenge_price INT UNSIGNED NOT NULL,
+      expires_at DATETIME(3) NOT NULL,
+      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      PRIMARY KEY (id),
+      KEY idx_carrier_recovery_expires (expires_at),
+      CONSTRAINT fk_carrier_recovery_user
+        FOREIGN KEY (user_id) REFERENCES users (id)
+        ON DELETE CASCADE,
+      CONSTRAINT fk_carrier_recovery_station
+        FOREIGN KEY (market_id) REFERENCES stations (market_id)
+        ON DELETE CASCADE
+    ) ENGINE=InnoDB
+  `);
+  recoveryTablesReady = true;
+}
+
+async function issueRecoveryKey(userId) {
+  await ensureRecoveryTables();
+  const recoveryKey = generateRecoveryKey();
+  const keyHash = sha256Hex(normalizeRecoveryKey(recoveryKey));
+  await pool.query(
+    `INSERT INTO user_recovery_keys (user_id, key_hash)
+     VALUES (?, ?)
+     ON DUPLICATE KEY UPDATE key_hash = VALUES(key_hash), updated_at = UTC_TIMESTAMP(3)`,
+    [userId, keyHash]
+  );
+  return recoveryKey;
+}
+
 app.post('/api/auth/signup', async (req, res) => {
   const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -1409,10 +1464,14 @@ app.post('/api/auth/signup', async (req, res) => {
       [username, passwordHash, check.status ?? 'passed']
     );
     const userId = Number(result.insertId);
-    const rawToken = await createSession(userId);
+    const [rawToken, recoveryKey] = await Promise.all([
+      createSession(userId),
+      issueRecoveryKey(userId),
+    ]);
     setSessionCookie(req, res, rawToken);
     res.status(201).json({
       user: { id: userId, username, asterlyth_status: check.status ?? 'passed' },
+      recoveryKey,
     });
   } catch (err) {
     if (err.code === 'ER_DUP_ENTRY') {
@@ -1421,6 +1480,205 @@ app.post('/api/auth/signup', async (req, res) => {
     }
     console.error('[API] /api/auth/signup error:', err.message);
     res.status(500).json({ error: 'Failed to create account' });
+  }
+});
+
+app.post('/api/auth/recovery-key/regenerate', requireAuth, async (req, res) => {
+  try {
+    const recoveryKey = await issueRecoveryKey(req.user.id);
+    res.json({ recoveryKey });
+  } catch (err) {
+    console.error('[API] /api/auth/recovery-key/regenerate error:', err.message);
+    res.status(500).json({ error: 'Failed to generate recovery key' });
+  }
+});
+
+app.post('/api/auth/recover/key', async (req, res) => {
+  const rawKey = typeof req.body?.recoveryKey === 'string' ? req.body.recoveryKey.trim() : '';
+  const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+  const normalized = normalizeRecoveryKey(rawKey);
+
+  if (normalized.length < 16) {
+    res.status(400).json({ error: 'Enter a valid Ornis Recovery Key (e.g. ORNIS-XXXX-XXXX-XXXX-XXXX).' });
+    return;
+  }
+  if (newPassword.length < 8 || newPassword.length > 128) {
+    res.status(400).json({ error: 'New password must be between 8 and 128 characters.' });
+    return;
+  }
+
+  try {
+    await ensureRecoveryTables();
+    const keyHash = sha256Hex(normalized);
+    const [rows] = await pool.query(
+      `SELECT u.id, u.username, u.asterlyth_status
+       FROM user_recovery_keys rk
+       INNER JOIN users u ON u.id = rk.user_id
+       WHERE rk.key_hash = ?
+       LIMIT 1`,
+      [keyHash]
+    );
+    if (rows.length === 0) {
+      res.status(401).json({ error: 'Invalid or already used Recovery Key.' });
+      return;
+    }
+
+    const user = rows[0];
+    const userId = Number(user.id);
+    const newHash = await hashPassword(newPassword);
+
+    await pool.query('UPDATE users SET password_hash = ? WHERE id = ?', [newHash, userId]);
+    await pool.query('DELETE FROM sessions WHERE user_id = ?', [userId]);
+
+    const [rawToken, nextRecoveryKey] = await Promise.all([
+      createSession(userId),
+      issueRecoveryKey(userId),
+    ]);
+    setSessionCookie(req, res, rawToken);
+
+    res.json({
+      user: {
+        id: userId,
+        username: String(user.username),
+        asterlyth_status: String(user.asterlyth_status),
+      },
+      recoveryKey: nextRecoveryKey,
+    });
+  } catch (err) {
+    console.error('[API] /api/auth/recover/key error:', err.message);
+    res.status(500).json({ error: 'Account recovery failed' });
+  }
+});
+
+app.post('/api/auth/recover/carrier/start', async (req, res) => {
+  const callsign = typeof req.body?.callsign === 'string' ? req.body.callsign.trim().toUpperCase() : '';
+  if (!callsign || callsign.length < 3 || callsign.length > 32) {
+    res.status(400).json({ error: 'Enter your Fleet Carrier callsign (e.g. K4V-91B).' });
+    return;
+  }
+
+  try {
+    await ensureRecoveryTables();
+    const [rows] = await pool.query(
+      `SELECT cc.market_id, cc.user_id, COALESCE(st.name, cc.callsign) AS callsign
+       FROM carrier_claims cc
+       LEFT JOIN stations st ON st.market_id = cc.market_id
+       WHERE cc.status = 'verified' AND (UPPER(cc.callsign) = ? OR UPPER(st.name) = ?)
+       LIMIT 1`,
+      [callsign, callsign]
+    );
+    if (rows.length === 0) {
+      res.status(404).json({
+        error: 'No EDDN-verified Fleet Carrier account found for that callsign.',
+      });
+      return;
+    }
+
+    const claim = rows[0];
+    const recoveryId = crypto.randomBytes(16).toString('hex');
+    const challengeCommodity = 'biowaste';
+    const challengePrice = 2101 + Math.floor(Math.random() * 799);
+    const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
+
+    await pool.query('DELETE FROM carrier_recovery_challenges WHERE expires_at <= UTC_TIMESTAMP()');
+    await pool.query(
+      `INSERT INTO carrier_recovery_challenges
+         (id, user_id, market_id, callsign, challenge_commodity, challenge_price, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        recoveryId,
+        Number(claim.user_id),
+        String(claim.market_id),
+        claim.callsign,
+        challengeCommodity,
+        challengePrice,
+        expiresAt,
+      ]
+    );
+
+    res.status(201).json({
+      recoveryId,
+      callsign: claim.callsign,
+      challenge_commodity: challengeCommodity,
+      challenge_price: challengePrice,
+      expires_at: expiresAt,
+    });
+  } catch (err) {
+    console.error('[API] /api/auth/recover/carrier/start error:', err.message);
+    res.status(500).json({ error: 'Failed to start carrier recovery challenge' });
+  }
+});
+
+app.post('/api/auth/recover/carrier/complete', async (req, res) => {
+  const recoveryId = typeof req.body?.recoveryId === 'string' ? req.body.recoveryId.trim() : '';
+  const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+  if (!/^[a-f0-9]{32}$/i.test(recoveryId)) {
+    res.status(400).json({ error: 'Invalid recovery challenge ID.' });
+    return;
+  }
+  if (newPassword.length < 8 || newPassword.length > 128) {
+    res.status(400).json({ error: 'New password must be between 8 and 128 characters.' });
+    return;
+  }
+
+  try {
+    await ensureRecoveryTables();
+    const [challenges] = await pool.query(
+      `SELECT crc.*, u.username, u.asterlyth_status
+       FROM carrier_recovery_challenges crc
+       INNER JOIN users u ON u.id = crc.user_id
+       WHERE crc.id = ? AND crc.expires_at > UTC_TIMESTAMP()
+       LIMIT 1`,
+      [recoveryId]
+    );
+    if (challenges.length === 0) {
+      res.status(404).json({ error: 'Recovery challenge expired or not found. Start a new one.' });
+      return;
+    }
+
+    const ch = challenges[0];
+    const [match] = await pool.query(
+      `SELECT 1
+       FROM station_markets sm
+       INNER JOIN commodities c ON c.id = sm.commodity_id
+       WHERE sm.market_id = ?
+         AND c.symbol = ?
+         AND (sm.buy_price = ? OR sm.sell_price = ?)
+       LIMIT 1`,
+      [ch.market_id, ch.challenge_commodity, ch.challenge_price, ch.challenge_price]
+    );
+
+    if (match.length === 0) {
+      res.status(400).json({
+        error: `EDDN hasn't reported ${ch.challenge_commodity} at ${ch.challenge_price} Cr on ${ch.callsign} yet. Open your carrier market in-game with EDMC/EDDiscovery running, then try again.`,
+      });
+      return;
+    }
+
+    const userId = Number(ch.user_id);
+    const newHash = await hashPassword(newPassword);
+    await pool.query('UPDATE users SET password_hash = ? WHERE id = ?', [newHash, userId]);
+    await pool.query('DELETE FROM sessions WHERE user_id = ?', [userId]);
+    await pool.query('DELETE FROM carrier_recovery_challenges WHERE id = ?', [recoveryId]);
+
+    const [rawToken, nextRecoveryKey] = await Promise.all([
+      createSession(userId),
+      issueRecoveryKey(userId),
+    ]);
+    setSessionCookie(req, res, rawToken);
+
+    res.json({
+      user: {
+        id: userId,
+        username: String(ch.username),
+        asterlyth_status: String(ch.asterlyth_status),
+      },
+      recoveryKey: nextRecoveryKey,
+    });
+  } catch (err) {
+    console.error('[API] /api/auth/recover/carrier/complete error:', err.message);
+    res.status(500).json({ error: 'Carrier recovery verification failed' });
   }
 });
 
@@ -1747,7 +2005,7 @@ app.get('/api/carriers/:id', async (req, res) => {
 
     const c = carrierRows[0];
     await ensureCarrierSettingsTable();
-    const [marketRows, promoRows, settingsRows] = await Promise.all([
+    const [marketRows, promoRows, settingsRows, eddnMetaRows] = await Promise.all([
       pool.query(
         `SELECT sm.commodity_id, c.symbol, c.name, sm.buy_price, sm.sell_price, sm.stock, sm.demand, sm.updated_at
          FROM station_markets sm
@@ -1775,16 +2033,21 @@ app.get('/api/carriers/:id', async (req, res) => {
          LIMIT 1`,
         [c.market_id]
       ),
+      pool.query(
+        'SELECT services FROM carrier_eddn_meta WHERE market_id = ? LIMIT 1',
+        [c.market_id]
+      ),
     ]);
 
     const sRow = settingsRows[0][0] ?? null;
+    const eddnServices = parseJsonArray(eddnMetaRows[0][0]?.services);
     const publicSettings = sRow
       ? {
           display_name: sRow.display_name || '',
           docking_access: sRow.docking_access || 'all',
           notorious_allowed: Boolean(Number(sRow.notorious_allowed ?? 1)),
           tariff_pct: Number(sRow.tariff_pct ?? 0),
-          services: parseJsonArray(sRow.services),
+          services: eddnServices.length > 0 ? eddnServices : parseJsonArray(sRow.services),
           squadron_tag: sRow.squadron_tag || '',
           jump_destination: sRow.jump_destination || '',
           jump_eta: sRow.jump_eta || '',
@@ -1806,6 +2069,7 @@ app.get('/api/carriers/:id', async (req, res) => {
         z: Number(c.z),
         distance_ls: c.distance_ls !== null ? Number(c.distance_ls) : null,
         max_pad_size: c.max_pad_size || 'L',
+        services: eddnServices,
         verified: Boolean(Number(c.verified ?? 0)),
         updated_at: c.updated_at,
       },
@@ -1989,6 +2253,17 @@ async function ensureCarrierSettingsTable() {
         ON DELETE CASCADE
     ) ENGINE=InnoDB
   `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS carrier_eddn_meta (
+      market_id BIGINT UNSIGNED NOT NULL,
+      services JSON DEFAULT NULL,
+      updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+      PRIMARY KEY (market_id),
+      CONSTRAINT fk_carrier_eddn_meta_station
+        FOREIGN KEY (market_id) REFERENCES stations (market_id)
+        ON DELETE CASCADE
+    ) ENGINE=InnoDB
+  `);
   carrierSettingsReady = true;
 }
 
@@ -2030,6 +2305,7 @@ app.get('/api/dashboard', requireAuth, async (req, res) => {
                 cc.verified_at, cc.created_at,
                 st.name AS station_name, st.distance_ls, st.max_pad_size, st.updated_at AS eddn_updated_at,
                 s.system_address, s.name AS system_name,
+                cem.services AS eddn_services,
                 cs.display_name, cs.docking_access, cs.notorious_allowed, cs.tariff_pct, cs.services,
                 cs.squadron_tag, cs.jump_destination, cs.jump_eta, cs.public_note, cs.is_public,
                 cs.updated_at AS settings_updated_at,
@@ -2038,6 +2314,7 @@ app.get('/api/dashboard', requireAuth, async (req, res) => {
          FROM carrier_claims cc
          LEFT JOIN stations st ON st.market_id = cc.market_id
          LEFT JOIN systems s ON s.system_address = st.system_address
+         LEFT JOIN carrier_eddn_meta cem ON cem.market_id = cc.market_id
          LEFT JOIN carrier_settings cs ON cs.market_id = cc.market_id
          WHERE cc.user_id = ?
          ORDER BY (cc.status = 'verified') DESC, cc.created_at DESC`,
@@ -2079,6 +2356,7 @@ app.get('/api/dashboard', requireAuth, async (req, res) => {
         market_items: Number(r.market_items ?? 0),
         active_promotions: Number(r.active_promotions ?? 0),
         eddn_updated_at: r.eddn_updated_at,
+        eddn_services: parseJsonArray(r.eddn_services),
         settings: {
           display_name: r.display_name || '',
           docking_access: r.docking_access || 'all',
