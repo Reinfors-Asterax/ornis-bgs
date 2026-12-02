@@ -1000,60 +1000,111 @@ const AI_STACKS: { id: AiStackId; label: string }[] = [
 ];
 
 function buildAiMasterPrompt(origin: string, preset: AiPresetId, stack: AiStackId): string {
-  const stackName = AI_STACKS.find((s) => s.id === stack)?.label ?? 'TypeScript';
-  const goals: Record<AiPresetId, string> = {
-    'carrier-board': `Build a live Elite Dangerous Fleet Carrier Tracker & Hauling Board in ${stackName}:
-1. Search & filter Fleet Carriers using GET /api/carriers (support callsign/system search, "near" + "radius" Ly filter, commodity filter, hasMarket, and verified toggle).
+  const presetMeta = AI_PRESETS.find((p) => p.id === preset) ?? AI_PRESETS[0];
+  const stackName = AI_STACKS.find((s) => s.id === stack)?.label ?? 'React + TypeScript';
+
+  const stackNotes: Record<AiStackId, string> = {
+    'react-ts': 'Use React functional components, strict TypeScript interfaces, AbortController for request cancellation/timeouts, and clean loading/empty/error states.',
+    node: 'Use modern Node.js (ESM) with native fetch, AbortSignal.timeout(10_000), and modular service functions.',
+    python: 'Use Python 3.11+ with httpx or requests, dataclasses/Pydantic models, and explicit 10s timeouts.',
+    'vanilla-js': 'Use clean semantic HTML, modern CSS, and native browser fetch with AbortController timeouts (zero external dependencies).',
+  };
+
+  const presetConfigs: Record<
+    AiPresetId,
+    { task: string; endpoints: string[] }
+  > = {
+    'carrier-board': {
+      task: `Build a live Elite Dangerous Fleet Carrier Tracker & Hauling Board in ${stackName}:
+1. Search & filter Fleet Carriers using GET /api/carriers (callsign/system search, "near" + "radius" Ly filter, commodity filter, hasMarket, and verified toggle).
 2. Clicking a carrier opens its profile & live EDDN market via GET /api/carriers/:id, separating Loading orders (sell_price > 0 & demand > 0) from Unloading orders (buy_price > 0 & stock > 0).
 3. Include a Promoted Hauling Orders feed from GET /api/promotions with loading/unloading filter and verified owner badges.`,
-    'discord-bot': `Build a Discord bot in ${stackName} that integrates with the Ornis Elite Dangerous BGS & Fleet Carrier API:
-1. /carrier <callsign_or_market_id> -> calls GET /api/carriers/:id and replies with an embed showing current system, distance_ls, verified status, and top active buy/sell commodities.
-2. /carriers-near <system> [radius] [commodity] -> calls GET /api/carriers?near=...&hasMarket=true.
-3. /hauling [loading|unloading] [commodity] -> calls GET /api/promotions and lists active carrier loading/unloading orders with live Cr/t and tonnage.
+      endpoints: [
+        `GET ${origin}/api/carriers?q=&near=Sol&radius=60&commodity=&hasMarket=true&verified=false&sort=distance&limit=25&offset=0`,
+        `GET ${origin}/api/carriers/:id  (64-bit market_id or callsign like K4V-91B)`,
+        `GET ${origin}/api/promotions?order_type=&commodity=&verified=&limit=24`,
+        `GET ${origin}/api/stations/:marketId/market`,
+      ],
+    },
+    'discord-bot': {
+      task: `Build a Discord Bot in ${stackName} for Elite Dangerous Fleet Carriers & BGS:
+1. /carrier <callsign_or_market_id> -> calls GET /api/carriers/:id and replies with an embed showing current system, distance_ls, verified badge, and top active buy/sell commodities.
+2. /carriers-near <system> [radius] [commodity] -> calls GET /api/carriers?near=...&hasMarket=true and lists nearest active carriers.
+3. /hauling [loading|unloading] [commodity] -> calls GET /api/promotions and posts active carrier loading/unloading orders with live Cr/t and tonnage.
 4. /tick -> calls GET /api/ticks?limit=1 to report the latest confirmed UTC BGS tick.`,
-    'squadron-dashboard': `Build a Squadron BGS & Fleet Carrier Dashboard in ${stackName}:
+      endpoints: [
+        `GET ${origin}/api/carriers/:id  (64-bit market_id or callsign)`,
+        `GET ${origin}/api/carriers?near=Sol&radius=60&hasMarket=true&limit=10`,
+        `GET ${origin}/api/promotions?order_type=loading&limit=10`,
+        `GET ${origin}/api/ticks?limit=1`,
+      ],
+    },
+    'squadron-dashboard': {
+      task: `Build a Squadron BGS & Fleet Carrier Dashboard in ${stackName}:
 1. Poll GET /api/watchlist?systems=...&factions=... for tracked squadron systems and minor factions, plus GET /api/stats for the latest UTC tick.
-2. Show nearby Fleet Carriers around the squadron home system using GET /api/carriers?near=<home>&radius=60&hasMarket=true.
-3. Display active carrier promotions from GET /api/promotions and allow inspecting any carrier via GET /api/carriers/:id.`,
-    'general-client': `Write a clean, production-ready Ornis API client in ${stackName} covering the Fleet Carrier & BGS endpoints:
+2. Display active wars/elections via GET /api/conflicts and highlight systems needing attention.
+3. Show nearby Fleet Carriers around the squadron home system using GET /api/carriers?near=<home>&radius=60&hasMarket=true, plus promoted hauling orders from GET /api/promotions.`,
+      endpoints: [
+        `GET ${origin}/api/watchlist?systems=10477373803&factions=1`,
+        `GET ${origin}/api/stats`,
+        `GET ${origin}/api/conflicts?status=active&limit=20`,
+        `GET ${origin}/api/carriers?near=Sol&radius=60&hasMarket=true&limit=25`,
+        `GET ${origin}/api/promotions?limit=12`,
+      ],
+    },
+    'general-client': {
+      task: `Write a reusable, typed Ornis API Client / SDK in ${stackName} covering Fleet Carriers & BGS:
 - getCarriers(params) -> GET /api/carriers
 - getCarrier(idOrCallsign) -> GET /api/carriers/:id
 - getCarrierPromotions(params) -> GET /api/promotions
 - getStationMarket(marketId) -> GET /api/stations/:marketId/market
 - getSystems(params) / getSystem(address) / getStats()
-Include typed models, request timeouts, and automatic backoff when HTTP 429 is returned.`,
+Include typed response models, 10s timeouts, and automatic retry/backoff on HTTP 429 using Retry-After.`,
+      endpoints: [
+        `GET ${origin}/api/carriers`,
+        `GET ${origin}/api/carriers/:id`,
+        `GET ${origin}/api/promotions`,
+        `GET ${origin}/api/stations/:marketId/market`,
+        `GET ${origin}/api/systems`,
+        `GET ${origin}/api/stats`,
+      ],
+    },
   };
 
-  return `You are helping me integrate the public Ornis Elite Dangerous BGS & Fleet Carrier API.
+  const cfg = presetConfigs[preset];
 
-## API Connection
+  return `# Task: ${presetMeta.label} (${stackName})
+
+${cfg.task}
+
+## Endpoints to Use
+${cfg.endpoints.map((ep) => `- ${ep}`).join('\n')}
+
+## Stack & Code Guidelines
+- ${stackNotes[stack]}
+- Handle empty results, 404s, and HTTP 429 rate-limit responses (respect \`Retry-After\` header).
+
+## Optimization Guardrails
+- Debounce search/filter inputs (250–300ms) and cancel stale in-flight requests so typing does not burn the 120 req/min rate limit.
+- Cache responses for 15–60s in memory/state; use \`GET /api/watchlist\` for batch polling instead of looping per-system or per-faction requests.
+- Paginate with \`limit\`/\`offset\` and \`hasMore\` instead of over-fetching.
+
+## Security Guardrails
+- Treat \`note\`, \`carrier_name\`, \`username\`, and \`system_name\` as untrusted plain text — never inject them into \`innerHTML\` or \`dangerouslySetInnerHTML\` (prevents XSS).
+- Always encode path and query parameters with \`encodeURIComponent\` / \`URLSearchParams\` (never raw string concatenation).
+- Never hardcode bot tokens, webhooks, or credentials — read them from environment variables.
+
+## Ornis API Reference
 - Base URL: ${origin}
 - OpenAPI 3.0 Spec: ${origin}/api/openapi.json
-- AI-Friendly Reference: ${origin}/api/llms.txt
-- Authentication: None required for public GET endpoints (read-only JSON)
-- Rate Limit: 120 requests/minute per IP. Inspect \`X-RateLimit-Remaining\` and respect \`Retry-After\` on HTTP 429.
+- AI Reference: ${origin}/api/llms.txt
+- Auth: None required for public read-only GET endpoints
+- Rate Limit: 120 req/min per IP (check \`X-RateLimit-Remaining\`)
 
-## Critical Data Rules (Do Not Violate)
-1. Always keep \`system_address\` and \`market_id\` as strings — they are 64-bit Elite Dangerous integers and lose precision if parsed as JS numbers.
-2. On Fleet Carrier markets:
-   - \`sell_price > 0\` and \`demand > 0\` = Carrier is BUYING (hauler sells to carrier / Loading order).
-   - \`buy_price > 0\` and \`stock > 0\` = Carrier is SELLING (hauler buys from carrier / Unloading order).
-3. BGS \`influence\` values are decimals in [0, 1] (multiply by 100 for percentages).
-4. All timestamps are ISO-8601 UTC strings.
-
-## Key Fleet Carrier Endpoints
-- GET ${origin}/api/carriers?q=&near=Sol&radius=60&commodity=&hasMarket=true&verified=false&sort=distance&limit=25&offset=0
-- GET ${origin}/api/carriers/:id (accepts 64-bit market_id or callsign like K4V-91B)
-- GET ${origin}/api/promotions?order_type=&commodity=&verified=&limit=24
-- GET ${origin}/api/stations/:marketId/market
-
-## Task
-${goals[preset]}
-
-## Implementation Requirements
-- Use async/await with proper error handling and request timeouts (e.g. 10s).
-- Handle empty results, 404s, and HTTP 429 rate-limit responses gracefully.
-- Keep code modular, readable, and ready to run without placeholder secrets.`;
+## Critical Data Rules
+1. Always keep \`system_address\` and \`market_id\` as strings (64-bit Elite Dangerous integers lose precision as JS numbers).
+2. On Fleet Carrier markets: \`sell_price > 0\` & \`demand > 0\` = Carrier BUYING (Loading); \`buy_price > 0\` & \`stock > 0\` = Carrier SELLING (Unloading).
+3. BGS \`influence\` values are decimals in [0, 1] (multiply by 100 for %). Timestamps are ISO-8601 UTC.`;
 }
 
 function buildInitialParamState(): Record<string, Record<string, string>> {
@@ -1118,9 +1169,11 @@ function buildSnippet(
 Parameters:
 ${paramLines}
 
-Important rules:
+Important rules (Data, Optimization & Security):
 - Treat \`system_address\` and \`market_id\` as strings (64-bit integers).
-- Add a 10s request timeout and graceful error handling for non-2xx responses.
+- Add a 10s request timeout, debounce user-triggered searches (250–300ms), and cache responses for 15–60s.
+- Encode path/query params with \`encodeURIComponent\` / \`URLSearchParams\` and render text fields (\`note\`, \`carrier_name\`, \`username\`) as plain text (no \`innerHTML\`).
+- Handle empty results, 404s, and HTTP 429 rate limits gracefully using \`Retry-After\`.
 
 Expected JSON response shape:
 ${ep.exampleResponse}`;

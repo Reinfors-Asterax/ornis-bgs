@@ -98,6 +98,12 @@ Rate Limit: 120 req/min per IP (check X-RateLimit-Remaining and Retry-After on H
 - Timestamps are ISO-8601 UTC strings.
 - On Fleet Carrier markets: \`sell_price > 0\` + \`demand > 0\` means the carrier is BUYING (loading order); \`buy_price > 0\` + \`stock > 0\` means the carrier is SELLING (unloading order).
 
+## Optimization & Security Guardrails
+- Debounce search inputs (250–300ms), cancel stale requests, and cache responses for 15–60s to stay within 120 req/min.
+- Batch system/faction polling with /api/watchlist instead of per-item request loops; respect Retry-After on HTTP 429.
+- Render user-authored fields (note, carrier_name, username, system_name) as plain text — never via innerHTML or dangerouslySetInnerHTML.
+- Always encode path/query parameters with encodeURIComponent / URLSearchParams, and read any bot tokens or webhooks from environment variables.
+
 ## Fleet Carrier Endpoints
 - GET /api/carriers?q=&near=&radius=60&commodity=&hasMarket=true&verified=false&sort=updated&limit=25&offset=0
   Search & filter live EDDN Fleet Carriers by callsign, system, 3D Ly radius, commodity, market activity, or owner verification.
