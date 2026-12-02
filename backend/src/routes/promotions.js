@@ -136,7 +136,8 @@ router.post('/api/promotions', requireAuth, async (req, res) => {
 
     if (req.body?.notify_discord === true) {
       const [hookRows] = await pool.query(
-        `SELECT cs.discord_webhook_url, cs.discord_notify_jumps, cs.discord_alerts, cs.display_name,
+        `SELECT cs.discord_webhook_url, cs.discord_notify_jumps, cs.discord_alerts,
+                cs.carrier_image_url, cs.display_name,
                 st.name AS carrier_name, s.name AS system_name,
                 c.name AS commodity_name, sm.buy_price, sm.sell_price, sm.stock, sm.demand
          FROM carrier_settings cs
@@ -167,7 +168,8 @@ router.post('/api/promotions', requireAuth, async (req, res) => {
             demand: Number(h.demand ?? 0),
           },
           h.display_name || '',
-          getRequestOrigin(req)
+          getRequestOrigin(req),
+          h.carrier_image_url || ''
         );
         const hookRes = await sendDiscordEmbed(h.discord_webhook_url, embed);
         discordSent = hookRes.ok;

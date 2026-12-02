@@ -17,6 +17,7 @@ import {
   buildCarrierStatusEmbed,
   buildPromotionEmbed,
   getPublicOrigin,
+  isValidCarrierImageUrl,
   isValidDiscordWebhookUrl,
   parseDiscordAlerts,
   sendDiscordEmbed,
@@ -454,7 +455,7 @@ router.get('/api/dashboard', requireAuth, async (req, res) => {
                 cem.services AS eddn_services,
                 cs.display_name, cs.docking_access, cs.notorious_allowed, cs.tariff_pct, cs.services,
                 cs.squadron_tag, cs.jump_destination, cs.jump_eta, cs.public_note, cs.is_public,
-                cs.discord_webhook_url, cs.discord_notify_jumps, cs.discord_alerts,
+                cs.discord_webhook_url, cs.discord_notify_jumps, cs.discord_alerts, cs.carrier_image_url,
                 cs.updated_at AS settings_updated_at,
                 (SELECT COUNT(*) FROM station_markets sm WHERE sm.market_id = cc.market_id AND (sm.stock > 0 OR sm.demand > 0)) AS market_items,
                 (SELECT COUNT(*) FROM carrier_promotions cp WHERE cp.market_id = cc.market_id AND cp.user_id = cc.user_id AND cp.expires_at > UTC_TIMESTAMP()) AS active_promotions
@@ -522,6 +523,7 @@ router.get('/api/dashboard', requireAuth, async (req, res) => {
               ? Boolean(Number(r.discord_notify_jumps))
               : true,
           discord_alerts: parseDiscordAlerts(r.discord_alerts, r.discord_notify_jumps),
+          carrier_image_url: r.carrier_image_url || '',
           updated_at: r.settings_updated_at || null,
         },
       })),
@@ -623,6 +625,14 @@ router.put('/api/carriers/:marketId/settings', requireAuth, async (req, res) => 
       });
       return;
     }
+    const carrierImageUrl =
+      typeof body.carrier_image_url === 'string' ? body.carrier_image_url.trim().slice(0, 500) : '';
+    if (carrierImageUrl && !isValidCarrierImageUrl(carrierImageUrl)) {
+      res.status(400).json({
+        error: 'Invalid Carrier Image URL. Must be a valid https:// image URL.',
+      });
+      return;
+    }
     const discordAlerts = parseDiscordAlerts(
       body.discord_alerts ?? cur.discord_alerts,
       body.discord_notify_jumps !== undefined
@@ -638,8 +648,8 @@ router.put('/api/carriers/:marketId/settings', requireAuth, async (req, res) => 
       `INSERT INTO carrier_settings (
          market_id, user_id, display_name, docking_access, notorious_allowed, tariff_pct,
          services, squadron_tag, jump_destination, jump_eta, public_note, is_public,
-         discord_webhook_url, discord_notify_jumps, discord_alerts
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         discord_webhook_url, discord_notify_jumps, discord_alerts, carrier_image_url
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
          user_id = VALUES(user_id),
          display_name = VALUES(display_name),
@@ -654,7 +664,8 @@ router.put('/api/carriers/:marketId/settings', requireAuth, async (req, res) => 
          is_public = VALUES(is_public),
          discord_webhook_url = VALUES(discord_webhook_url),
          discord_notify_jumps = VALUES(discord_notify_jumps),
-         discord_alerts = VALUES(discord_alerts)`,
+         discord_alerts = VALUES(discord_alerts),
+         carrier_image_url = VALUES(carrier_image_url)`,
       [
         marketId,
         req.user.id,
@@ -671,6 +682,7 @@ router.put('/api/carriers/:marketId/settings', requireAuth, async (req, res) => 
         discordWebhookUrl,
         discordNotifyJumps,
         JSON.stringify(discordAlerts),
+        carrierImageUrl,
       ]
     );
 
@@ -690,6 +702,7 @@ router.put('/api/carriers/:marketId/settings', requireAuth, async (req, res) => 
         discord_webhook_url: discordWebhookUrl,
         discord_notify_jumps: Boolean(discordNotifyJumps),
         discord_alerts: discordAlerts,
+        carrier_image_url: carrierImageUrl,
         updated_at: new Date().toISOString(),
       },
     });
@@ -715,7 +728,7 @@ router.post('/api/carriers/:marketId/discord', requireAuth, async (req, res) => 
               st.name AS station_name, s.name AS system_name,
               cem.services AS eddn_services,
               cs.display_name, cs.docking_access, cs.tariff_pct, cs.services,
-              cs.jump_destination, cs.jump_eta, cs.public_note, cs.discord_webhook_url
+              cs.jump_destination, cs.jump_eta, cs.public_note, cs.discord_webhook_url, cs.carrier_image_url
        FROM carrier_claims cc
        LEFT JOIN stations st ON st.market_id = cc.market_id
        LEFT JOIN systems s ON s.system_address = st.system_address
@@ -761,6 +774,7 @@ router.post('/api/carriers/:marketId/discord', requireAuth, async (req, res) => 
       jump_destination: row.jump_destination || '',
       jump_eta: row.jump_eta || '',
       public_note: row.public_note || '',
+      image_url: row.carrier_image_url || '',
       services: mergedServices,
     };
 
@@ -786,7 +800,12 @@ router.post('/api/carriers/:marketId/discord', requireAuth, async (req, res) => 
         res.status(404).json({ error: 'Promotion not found for this carrier.' });
         return;
       }
-      embed = buildPromotionEmbed(promoRows[0], carrierInfo.display_name, origin);
+      embed = buildPromotionEmbed(
+        promoRows[0],
+        carrierInfo.display_name,
+        origin,
+        carrierInfo.image_url
+      );
     } else {
       embed = buildCarrierStatusEmbed(carrierInfo, origin);
     }

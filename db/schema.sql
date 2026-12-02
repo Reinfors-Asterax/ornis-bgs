@@ -236,6 +236,7 @@ CREATE TABLE IF NOT EXISTS carrier_settings (
   discord_webhook_url VARCHAR(255) DEFAULT '',
   discord_notify_jumps TINYINT(1) NOT NULL DEFAULT 1,
   discord_alerts JSON DEFAULT NULL,
+  carrier_image_url VARCHAR(500) DEFAULT '',
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (market_id),
   KEY idx_carrier_settings_user (user_id),

@@ -293,7 +293,7 @@ router.post('/api/edmc/sync', async (req, res) => {
     const [existingSettings] = await pool.query(
       `SELECT user_id, display_name, docking_access, notorious_allowed, tariff_pct, services,
               squadron_tag, jump_destination, jump_eta, public_note, is_public,
-              discord_webhook_url, discord_notify_jumps, discord_alerts
+              discord_webhook_url, discord_notify_jumps, discord_alerts, carrier_image_url
        FROM carrier_settings
        WHERE market_id = ?
        LIMIT 1`,
@@ -428,6 +428,7 @@ router.post('/api/edmc/sync', async (req, res) => {
           currentSystemName &&
           stRows[0].system_name.toLowerCase() === currentSystemName.toLowerCase()));
 
+    let discordSent = false;
     if (webhookUrl && alertEnabled && !alreadyCompletedOnServer) {
       const origin = getRequestOrigin(req);
       const kind =
@@ -449,11 +450,14 @@ router.post('/api/edmc/sync', async (req, res) => {
           target_body: reportedCarrierBody || '',
           inferred: Boolean(entry.Inferred),
           public_note: cur.public_note || '',
+          image_url: cur.carrier_image_url || '',
         },
         origin,
         kind
       );
-      void sendDiscordEmbed(webhookUrl, embed);
+      // MUST await on serverless (Vercel freezes execution immediately after res.json)
+      const hookRes = await sendDiscordEmbed(webhookUrl, embed);
+      discordSent = hookRes.ok;
     }
 
     res.json({
@@ -463,6 +467,7 @@ router.post('/api/edmc/sync', async (req, res) => {
       current_system: currentSystemName || null,
       verified: true,
       event,
+      discord_sent: discordSent,
     });
   } catch (err) {
     console.error('[API] POST /api/edmc/sync error:', err.message);

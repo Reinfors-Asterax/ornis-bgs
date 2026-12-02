@@ -76,6 +76,7 @@ const EMPTY_SETTINGS: CarrierSettings = {
     arrival: true,
     promotions: true,
   },
+  carrier_image_url: '',
 };
 
 export function DashboardPage({
@@ -211,6 +212,7 @@ export function DashboardPage({
         arrival: activeCarrier.settings.discord_alerts?.arrival ?? true,
         promotions: activeCarrier.settings.discord_alerts?.promotions ?? true,
       },
+      carrier_image_url: activeCarrier.settings.carrier_image_url ?? '',
     });
     setFeedback(null);
     setDiscordFeedback(null);

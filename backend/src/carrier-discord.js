@@ -45,6 +45,18 @@ export function isValidDiscordWebhookUrl(url) {
   return typeof url === 'string' && DISCORD_WEBHOOK_RE.test(url.trim());
 }
 
+export function isValidCarrierImageUrl(url) {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.length > 500) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 const SAFE_HOST_RE = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/;
 
 export function getPublicOrigin(req) {
@@ -138,7 +150,7 @@ export function buildCarrierStatusEmbed(carrier, origin) {
   if (carrier.public_note) {
     fields.push({ name: 'Note', value: carrier.public_note, inline: false });
   }
-  return {
+  const embed = {
     title: `Fleet Carrier Status — ${titleParts.join(' · ')}`,
     url: `${origin}/api/carriers/${encodeURIComponent(carrier.callsign)}`,
     color: 0xe68a2e,
@@ -146,12 +158,19 @@ export function buildCarrierStatusEmbed(carrier, origin) {
     footer: { text: 'Ornis Elite Dangerous BGS' },
     timestamp: new Date().toISOString(),
   };
+  if (isValidCarrierImageUrl(carrier.image_url)) {
+    embed.image = { url: carrier.image_url.trim() };
+  }
+  return embed;
 }
 
 export function buildCarrierJumpEmbed(carrier, origin, kind = 'scheduled') {
   const titleParts = [carrier.callsign];
   if (carrier.display_name) titleParts.push(carrier.display_name);
   const label = titleParts.join(' · ');
+  const imageField = isValidCarrierImageUrl(carrier.image_url)
+    ? { image: { url: carrier.image_url.trim() } }
+    : {};
 
   if (kind === 'arrived') {
     const fields = [
@@ -180,6 +199,7 @@ export function buildCarrierJumpEmbed(carrier, origin, kind = 'scheduled') {
       url: `${origin}/api/carriers/${encodeURIComponent(carrier.callsign)}`,
       color: 0x22c55e,
       fields,
+      ...imageField,
       footer: { text: 'Ornis Elite Dangerous BGS' },
       timestamp: new Date().toISOString(),
     };
@@ -204,6 +224,7 @@ export function buildCarrierJumpEmbed(carrier, origin, kind = 'scheduled') {
       url: `${origin}/api/carriers/${encodeURIComponent(carrier.callsign)}`,
       color: 0xd9534f,
       fields,
+      ...imageField,
       footer: { text: 'Ornis Elite Dangerous BGS' },
       timestamp: new Date().toISOString(),
     };
@@ -257,12 +278,13 @@ export function buildCarrierJumpEmbed(carrier, origin, kind = 'scheduled') {
     url: `${origin}/api/carriers/${encodeURIComponent(carrier.callsign)}`,
     color: 0x3b82f6,
     fields,
+    ...imageField,
     footer: { text: 'Ornis Elite Dangerous BGS' },
     timestamp: new Date().toISOString(),
   };
 }
 
-export function buildPromotionEmbed(promo, displayName, origin) {
+export function buildPromotionEmbed(promo, displayName, origin, imageUrl = '') {
   const isLoading = promo.order_type === 'loading';
   const action = isLoading ? 'LOADING (Carrier Buying)' : 'UNLOADING (Carrier Selling)';
   const price = isLoading ? promo.sell_price : promo.buy_price;
@@ -284,7 +306,7 @@ export function buildPromotionEmbed(promo, displayName, origin) {
   if (promo.note) {
     fields.push({ name: 'Hauler Note', value: promo.note, inline: false });
   }
-  return {
+  const embed = {
     title: `${action}: ${promo.commodity_name}`,
     url: `${origin}/?view=trade`,
     color: isLoading ? 0x22c55e : 0xf59e0b,
@@ -292,6 +314,10 @@ export function buildPromotionEmbed(promo, displayName, origin) {
     footer: { text: `Posted by CMDR ${promo.username || 'Owner'} · Ornis BGS` },
     timestamp: new Date().toISOString(),
   };
+  if (isValidCarrierImageUrl(imageUrl)) {
+    embed.image = { url: imageUrl.trim() };
+  }
+  return embed;
 }
 
 /**
@@ -305,6 +331,7 @@ export async function confirmCarrierArrivalFromEddn(marketId, systemName) {
     const [rows] = await pool.query(
       `SELECT cs.market_id, cs.display_name, cs.docking_access, cs.jump_destination, cs.jump_eta,
               cs.public_note, cs.discord_webhook_url, cs.discord_notify_jumps, cs.discord_alerts,
+              cs.carrier_image_url,
               COALESCE(st.name, cc.callsign) AS callsign
        FROM carrier_settings cs
        LEFT JOIN stations st ON st.market_id = cs.market_id
@@ -336,6 +363,7 @@ export async function confirmCarrierArrivalFromEddn(marketId, systemName) {
           system_name: String(systemName).trim(),
           docking_access: row.docking_access || 'all',
           public_note: row.public_note || '',
+          image_url: row.carrier_image_url || '',
           confirmedBy: 'EDDN',
         },
         getPublicOrigin(),
@@ -364,6 +392,7 @@ export async function processDueCarrierArrivals(origin = getPublicOrigin()) {
     const [rows] = await pool.query(
       `SELECT cs.market_id, cs.display_name, cs.docking_access, cs.jump_destination, cs.jump_eta,
               cs.public_note, cs.discord_webhook_url, cs.discord_notify_jumps, cs.discord_alerts,
+              cs.carrier_image_url,
               COALESCE(st.name, cc.callsign) AS callsign
        FROM carrier_settings cs
        LEFT JOIN stations st ON st.market_id = cs.market_id
@@ -409,12 +438,13 @@ export async function processDueCarrierArrivals(origin = getPublicOrigin()) {
             system_name: sysRows[0]?.name || row.jump_destination,
             docking_access: row.docking_access || 'all',
             public_note: row.public_note || '',
+            image_url: row.carrier_image_url || '',
             inferred: true,
           },
           origin,
           'arrived'
         );
-        void sendDiscordEmbed(row.discord_webhook_url, embed);
+        await sendDiscordEmbed(row.discord_webhook_url, embed);
       }
     }
   } catch (err) {

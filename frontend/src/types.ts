@@ -328,6 +328,7 @@ export interface CarrierSettings {
   discord_webhook_url?: string;
   discord_notify_jumps?: boolean;
   discord_alerts?: DiscordAlerts;
+  carrier_image_url?: string;
   updated_at?: string | null;
 }
 

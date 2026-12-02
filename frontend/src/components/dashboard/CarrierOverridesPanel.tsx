@@ -121,6 +121,35 @@ export function CarrierOverridesPanel({
           />
         </label>
 
+        <label className="dash-field">
+          <span>Carrier Image URL (optional, shown in Discord embeds)</span>
+          <input
+            type="url"
+            className="api-param-input mono"
+            maxLength={500}
+            placeholder="https://... (PNG, JPG, WebP)"
+            value={draft.carrier_image_url ?? ''}
+            onChange={(e) =>
+              setDraft((prev) => ({ ...prev, carrier_image_url: e.target.value }))
+            }
+          />
+        </label>
+
+        {draft.carrier_image_url && /^https:\/\//i.test(draft.carrier_image_url.trim()) ? (
+          <img
+            src={draft.carrier_image_url.trim()}
+            alt="Carrier embed preview"
+            loading="lazy"
+            style={{
+              inlineSize: '100%',
+              maxBlockSize: '140px',
+              objectFit: 'cover',
+              borderRadius: '8px',
+              border: '1px solid var(--border)',
+            }}
+          />
+        ) : null}
+
         <div className="dash-toggles" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '6px 12px' }}>
           <label className="dash-toggle">
             <input
