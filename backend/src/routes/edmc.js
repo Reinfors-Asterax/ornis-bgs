@@ -9,6 +9,7 @@ import { ALLOWED_DOCKING_ACCESS, parseJsonArray } from '../lib/http.js';
 import {
   buildCarrierJumpEmbed,
   getPublicOrigin,
+  parseDiscordAlerts,
   processDueCarrierArrivals,
   sendDiscordEmbed,
 } from '../carrier-discord.js';
@@ -258,9 +259,9 @@ router.post('/api/edmc/sync', async (req, res) => {
       }
     }
 
-    // Check existing ownership claim
+    // Block takeover of ANY existing verified claim (legacy or EDMC) belonging to another CMDR
     const [existingClaims] = await pool.query(
-      'SELECT user_id, status FROM carrier_claims WHERE market_id = ? LIMIT 1',
+      'SELECT user_id, status, verified_via FROM carrier_claims WHERE market_id = ? LIMIT 1',
       [marketId]
     );
     if (
@@ -273,31 +274,35 @@ router.post('/api/edmc/sync', async (req, res) => {
     }
 
     // Journal events like CarrierStats / CarrierJumpRequest are owner-only in Elite Dangerous:
-    // automatically verify ownership without any price challenge!
+    // automatically verify ownership via EDMC without any price challenge!
     await pool.query(
-      `INSERT INTO carrier_claims (market_id, user_id, callsign, status, challenge_commodity, challenge_price, verified_at)
-       VALUES (?, ?, ?, 'verified', '', 0, UTC_TIMESTAMP(3))
+      `INSERT INTO carrier_claims (market_id, user_id, callsign, status, verified_via, challenge_commodity, challenge_price, verified_at)
+       VALUES (?, ?, ?, 'verified', 'edmc', '', 0, UTC_TIMESTAMP(3))
        ON DUPLICATE KEY UPDATE
          user_id = VALUES(user_id),
          callsign = VALUES(callsign),
          status = 'verified',
+         verified_via = 'edmc',
          challenge_commodity = '',
          challenge_price = 0,
          verified_at = COALESCE(verified_at, UTC_TIMESTAMP(3))`,
       [marketId, userId, callsign]
     );
 
-    // Load existing carrier_settings so we preserve owner-only fields (webhook, note, squadron, etc.)
+    // Load existing carrier_settings ONLY if owned by the same userId (never leak/inherit another user's webhook)
     const [existingSettings] = await pool.query(
-      `SELECT display_name, docking_access, notorious_allowed, tariff_pct, services,
+      `SELECT user_id, display_name, docking_access, notorious_allowed, tariff_pct, services,
               squadron_tag, jump_destination, jump_eta, public_note, is_public,
-              discord_webhook_url, discord_notify_jumps
+              discord_webhook_url, discord_notify_jumps, discord_alerts
        FROM carrier_settings
        WHERE market_id = ?
        LIMIT 1`,
       [marketId]
     );
-    const cur = existingSettings[0] ?? {};
+    const cur =
+      existingSettings.length > 0 && Number(existingSettings[0].user_id) === userId
+        ? existingSettings[0]
+        : {};
 
     let displayName = cur.display_name || '';
     let dockingAccess = cur.docking_access || 'all';
@@ -305,6 +310,7 @@ router.post('/api/edmc/sync', async (req, res) => {
       cur.notorious_allowed !== undefined && cur.notorious_allowed !== null
         ? Number(cur.notorious_allowed)
         : 1;
+    let tariffPct = Number(cur.tariff_pct ?? 0);
     let jumpDestination = cur.jump_destination || '';
     let jumpEta = cur.jump_eta || '';
     let syncedServices = null;
@@ -318,6 +324,14 @@ router.post('/api/edmc/sync', async (req, res) => {
     }
     if (typeof entry.AllowNotorious === 'boolean') {
       notoriousAllowed = entry.AllowNotorious ? 1 : 0;
+    }
+    if (event === 'CarrierStats' && entry.Finance && typeof entry.Finance === 'object') {
+      const rates = Object.entries(entry.Finance)
+        .filter(([k, v]) => k.startsWith('TaxRate_') && typeof v === 'number' && Number.isFinite(v))
+        .map(([, v]) => v);
+      if (rates.length > 0) {
+        tariffPct = Math.min(100, Math.max(0, Math.round(Math.max(...rates))));
+      }
     }
 
     if (event === 'CarrierStats' && Array.isArray(entry.Crew)) {
@@ -374,6 +388,7 @@ router.post('/api/edmc/sync', async (req, res) => {
          display_name = VALUES(display_name),
          docking_access = VALUES(docking_access),
          notorious_allowed = VALUES(notorious_allowed),
+         tariff_pct = VALUES(tariff_pct),
          jump_destination = VALUES(jump_destination),
          jump_eta = VALUES(jump_eta)`,
       [
@@ -382,7 +397,7 @@ router.post('/api/edmc/sync', async (req, res) => {
         displayName,
         dockingAccess,
         notoriousAllowed,
-        Number(cur.tariff_pct ?? 0),
+        tariffPct,
         JSON.stringify(parseJsonArray(cur.services)),
         cur.squadron_tag || '',
         jumpDestination,
@@ -396,13 +411,14 @@ router.post('/api/edmc/sync', async (req, res) => {
       ]
     );
 
-    // Optional automatic Discord jump notification from EDMC (scheduled, cancelled, or arrived)
+    // Optional automatic Discord jump notification from EDMC (respects per-alert toggles)
     const webhookUrl = cur.discord_webhook_url || '';
-    const notifyJumps =
-      cur.discord_notify_jumps !== undefined && cur.discord_notify_jumps !== null
-        ? Boolean(Number(cur.discord_notify_jumps))
-        : true;
+    const alerts = parseDiscordAlerts(cur.discord_alerts, cur.discord_notify_jumps);
     const isArrivalEvent = event === 'CarrierJump' || event === 'CarrierJumpCompleted';
+    const alertEnabled =
+      (event === 'CarrierJumpRequest' && alerts.departure) ||
+      (event === 'CarrierJumpCancelled' && alerts.cancelled) ||
+      (isArrivalEvent && alerts.arrival);
     // Deduplicate: if server watcher or EDDN already completed the pending jump while EDMC was closed, skip double-posting
     const alreadyCompletedOnServer =
       isArrivalEvent &&
@@ -412,12 +428,7 @@ router.post('/api/edmc/sync', async (req, res) => {
           currentSystemName &&
           stRows[0].system_name.toLowerCase() === currentSystemName.toLowerCase()));
 
-    if (
-      webhookUrl &&
-      notifyJumps &&
-      !alreadyCompletedOnServer &&
-      (event === 'CarrierJumpRequest' || event === 'CarrierJumpCancelled' || isArrivalEvent)
-    ) {
+    if (webhookUrl && alertEnabled && !alreadyCompletedOnServer) {
       const origin = getRequestOrigin(req);
       const kind =
         event === 'CarrierJumpCancelled'
@@ -460,12 +471,23 @@ router.post('/api/edmc/sync', async (req, res) => {
 });
 
 router.get('/api/cron/carrier-arrivals', async (req, res) => {
-  const secret = process.env.CRON_SECRET;
-  if (secret && req.headers.authorization !== `Bearer ${secret}`) {
+  const secret = (process.env.CRON_SECRET || '').trim();
+  if (!secret) {
+    res.status(503).json({ error: 'CRON_SECRET is not configured' });
+    return;
+  }
+  const provided = String(req.headers.authorization || '');
+  const expected = `Bearer ${secret}`;
+  const providedBuf = Buffer.from(provided, 'utf8');
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  if (
+    providedBuf.length !== expectedBuf.length ||
+    !crypto.timingSafeEqual(providedBuf, expectedBuf)
+  ) {
     res.status(401).json({ error: 'Unauthorized' });
     return;
   }
-  const result = await processDueCarrierArrivals(getPublicOrigin(req));
+  const result = await processDueCarrierArrivals(getPublicOrigin());
   res.json({ ok: true, ...result });
 });
 

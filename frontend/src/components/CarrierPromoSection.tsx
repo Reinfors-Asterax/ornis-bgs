@@ -36,7 +36,9 @@ export function CarrierPromoSection({
   const [loading, setLoading] = useState(true);
   const [composerOpen, setComposerOpen] = useState(false);
 
-  const verifiedClaims = claims.filter((c) => c.status === 'verified');
+  const verifiedClaims = claims.filter(
+    (c) => c.status === 'verified' && c.verified_via === 'edmc'
+  );
 
   // Composer state
   const [selectedCarrier, setSelectedCarrier] = useState<CarrierClaim | null>(null);

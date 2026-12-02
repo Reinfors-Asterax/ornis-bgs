@@ -22,7 +22,9 @@ export async function verifyPassword(password, storedHash) {
   const parts = String(storedHash || '').split(':');
   if (parts.length !== 2) return false;
   const [salt, keyHex] = parts;
+  if (!salt || !/^[a-f0-9]{128}$/i.test(keyHex)) return false;
   const keyBuf = Buffer.from(keyHex, 'hex');
+  if (keyBuf.length !== 64) return false;
   const derived = await scryptAsync(password, salt, keyBuf.length);
   return crypto.timingSafeEqual(keyBuf, derived);
 }

@@ -262,6 +262,7 @@ export interface CarrierClaim {
   market_id: string;
   callsign: string;
   status: 'pending' | 'verified';
+  verified_via?: 'edmc' | 'legacy';
   challenge_commodity: string;
   challenge_price: number;
   verified_at?: string | null;
@@ -306,6 +307,13 @@ export interface CarrierPromotion {
 
 export type DockingAccess = 'all' | 'squadronfriends' | 'squadron' | 'friends' | 'none';
 
+export interface DiscordAlerts {
+  departure: boolean;
+  cancelled: boolean;
+  arrival: boolean;
+  promotions: boolean;
+}
+
 export interface CarrierSettings {
   display_name: string;
   docking_access: DockingAccess;
@@ -319,6 +327,7 @@ export interface CarrierSettings {
   is_public: boolean;
   discord_webhook_url?: string;
   discord_notify_jumps?: boolean;
+  discord_alerts?: DiscordAlerts;
   updated_at?: string | null;
 }
 
@@ -333,6 +342,7 @@ export interface DashboardCarrier {
   market_id: string;
   callsign: string;
   status: 'pending' | 'verified';
+  verified_via?: 'edmc' | 'legacy';
   challenge_commodity: string;
   challenge_price: number;
   verified_at: string | null;

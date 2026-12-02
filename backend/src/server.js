@@ -6,7 +6,7 @@ import cors from 'cors';
 import compression from 'compression';
 import 'dotenv/config';
 import { ensureDatabaseInitialized, pool, startHistoryRetentionJob } from './db.js';
-import { startCarrierArrivalWatcher } from './carrier-discord.js';
+import { getPublicOrigin, startCarrierArrivalWatcher } from './carrier-discord.js';
 import { setPublicCache } from './lib/http.js';
 import { buildOpenApiSpec } from './openapi.js';
 import bgsRouter from './routes/bgs.js';
@@ -25,11 +25,18 @@ const PORT = Number(process.env.PORT ?? process.env.API_PORT ?? 4000);
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.use(compression());
+const allowedCorsOrigins = process.env.CORS_ORIGIN
+  ? process.env.CORS_ORIGIN.split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  : [];
+
 app.use(
-  cors({
-    origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',') : true,
-    credentials: true,
-  })
+  cors(
+    allowedCorsOrigins.length > 0
+      ? { origin: allowedCorsOrigins, credentials: true }
+      : { origin: '*', credentials: false }
+  )
 );
 app.use(express.json({ limit: '256kb' }));
 
@@ -37,6 +44,30 @@ app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
+// CSRF protection for cookie-authenticated state-changing requests
+app.use('/api', (req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+    next();
+    return;
+  }
+  const hasSessionCookie =
+    typeof req.headers.cookie === 'string' && req.headers.cookie.includes('ornis_session=');
+  if (!hasSessionCookie) {
+    next();
+    return;
+  }
+  const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+  const origin = String(req.headers.origin || '').trim();
+  if (
+    fetchSite === 'cross-site' &&
+    (!origin || !allowedCorsOrigins.includes(origin))
+  ) {
+    res.status(403).json({ error: 'Cross-site request blocked' });
+    return;
+  }
   next();
 });
 
@@ -83,16 +114,12 @@ app.use('/api', async (req, res, next) => {
 });
 
 app.get('/api/openapi.json', (req, res) => {
-  const proto = req.get('x-forwarded-proto') || req.protocol || 'https';
-  const host = req.get('host') || `localhost:${PORT}`;
   setPublicCache(res, 300, 600);
-  res.json(buildOpenApiSpec(`${proto}://${host}`));
+  res.json(buildOpenApiSpec(getPublicOrigin(req)));
 });
 
 app.get('/api/llms.txt', (req, res) => {
-  const proto = req.get('x-forwarded-proto') || req.protocol || 'https';
-  const host = req.get('host') || `localhost:${PORT}`;
-  const base = `${proto}://${host}`;
+  const base = getPublicOrigin(req);
   setPublicCache(res, 300, 600);
   res.type('text/plain; charset=utf-8').send(`# Ornis — Elite Dangerous BGS & Trade API
 

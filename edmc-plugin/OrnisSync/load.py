@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 from tkinter import ttk
 from typing import Any, Dict, Optional, Tuple
 import urllib.error
+import urllib.parse
 import urllib.request
 
 try:
@@ -132,8 +133,17 @@ class OrnisSyncManager:
     # ---- Config helpers ----
 
     def get_api_url(self) -> str:
-        raw = (config.get_str(CFG_API_URL) or DEFAULT_API_URL).strip()
-        return raw.rstrip("/") or DEFAULT_API_URL
+        raw = (config.get_str(CFG_API_URL) or DEFAULT_API_URL).strip().rstrip("/")
+        if not raw:
+            return DEFAULT_API_URL
+        parsed = urllib.parse.urlparse(raw)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme == "https":
+            return raw
+        if parsed.scheme == "http" and host in ("localhost", "127.0.0.1"):
+            return raw
+        logger.warning("Refusing insecure non-HTTPS API URL '%s'; using default HTTPS URL", raw)
+        return DEFAULT_API_URL
 
     def get_token(self) -> str:
         return (config.get_str(CFG_TOKEN) or "").strip()

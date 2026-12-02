@@ -70,6 +70,12 @@ const EMPTY_SETTINGS: CarrierSettings = {
   is_public: true,
   discord_webhook_url: '',
   discord_notify_jumps: true,
+  discord_alerts: {
+    departure: true,
+    cancelled: true,
+    arrival: true,
+    promotions: true,
+  },
 };
 
 export function DashboardPage({
@@ -120,6 +126,8 @@ export function DashboardPage({
   const [copiedEdmc, setCopiedEdmc] = useState(false);
 
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [recoveryKey, setRecoveryKey] = useState<string | null>(null);
   const [recoveryBusy, setRecoveryBusy] = useState(false);
@@ -177,6 +185,12 @@ export function DashboardPage({
   }, [loadEdmcToken]);
 
   const activeCarrier = carriers.find((c) => c.market_id === selectedId) ?? null;
+  const isEdmcVerified = Boolean(
+    activeCarrier && activeCarrier.status === 'verified' && activeCarrier.verified_via === 'edmc'
+  );
+  const isLegacyClaim = Boolean(
+    activeCarrier && activeCarrier.status === 'verified' && activeCarrier.verified_via !== 'edmc'
+  );
 
   useEffect(() => {
     if (!activeCarrier) {
@@ -190,6 +204,12 @@ export function DashboardPage({
       ...activeCarrier.settings,
       discord_webhook_url: activeCarrier.settings.discord_webhook_url ?? '',
       discord_notify_jumps: activeCarrier.settings.discord_notify_jumps ?? true,
+      discord_alerts: {
+        departure: activeCarrier.settings.discord_alerts?.departure ?? true,
+        cancelled: activeCarrier.settings.discord_alerts?.cancelled ?? true,
+        arrival: activeCarrier.settings.discord_alerts?.arrival ?? true,
+        promotions: activeCarrier.settings.discord_alerts?.promotions ?? true,
+      },
     });
     setFeedback(null);
     setDiscordFeedback(null);
@@ -352,13 +372,25 @@ export function DashboardPage({
   }
 
   async function deleteAccount() {
+    if (!deletePassword) {
+      setDeleteError('Enter your password to confirm.');
+      return;
+    }
     setDeletingAccount(true);
+    setDeleteError(null);
     try {
       const res = await fetch('/api/auth/account', {
         method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
+        body: JSON.stringify({ password: deletePassword }),
       });
-      if (res.ok) onAccountDeleted();
+      if (res.ok) {
+        onAccountDeleted();
+      } else {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        setDeleteError(json.error || 'Failed to delete account.');
+      }
     } finally {
       setDeletingAccount(false);
     }
@@ -589,6 +621,8 @@ export function DashboardPage({
           edmcBusy={edmcBusy}
           copiedEdmc={copiedEdmc}
           confirmDelete={confirmDelete}
+          deletePassword={deletePassword}
+          deleteError={deleteError}
           deletingAccount={deletingAccount}
           onRegenerateRecoveryKey={() => void regenerateRecoveryKey()}
           onCopyRecoveryKey={() => void copyRecoveryKey()}
@@ -596,7 +630,11 @@ export function DashboardPage({
           onRevokeEdmcToken={() => void revokeEdmcToken()}
           onCopyEdmcToken={() => void copyEdmcToken()}
           onLogout={onLogout}
-          onSetConfirmDelete={setConfirmDelete}
+          onSetConfirmDelete={(v) => {
+            setConfirmDelete(v);
+            if (!v) setDeleteError(null);
+          }}
+          onSetDeletePassword={setDeletePassword}
           onDeleteAccount={() => void deleteAccount()}
         />
       ) : (
@@ -718,7 +756,7 @@ export function DashboardPage({
                 ) : null}
                 <span className="dash-chip-meta">
                   {c.system_name || 'Unknown'}
-                  {c.status === 'verified' ? (
+                  {c.status === 'verified' && c.verified_via === 'edmc' ? (
                     <BadgeCheck size={12} style={{ color: 'var(--accent)' }} aria-label="Verified" />
                   ) : null}
                 </span>
@@ -763,11 +801,13 @@ export function DashboardPage({
                       <Radio size={11} aria-hidden="true" />
                       <span>Auto-synced via EDDN</span>
                     </span>
-                    {activeCarrier.status === 'verified' ? (
+                    {isEdmcVerified ? (
                       <span className="state-pill state-ok">
                         <BadgeCheck size={12} aria-hidden="true" />
                         <span>Verified Owner</span>
                       </span>
+                    ) : isLegacyClaim ? (
+                      <span className="state-pill state-warn">EDMC Sync Required</span>
                     ) : (
                       <span className="state-pill state-warn">Unverified</span>
                     )}
@@ -865,14 +905,25 @@ export function DashboardPage({
                 )}
               </div>
 
-              {/* Pending Ownership Verification via EDMC Plugin (no price numbers) */}
-              {activeCarrier.status !== 'verified' ? (
+              {/* Pending or Legacy Ownership Verification via EDMC Plugin */}
+              {!isEdmcVerified ? (
                 <div className="dash-verify-strip" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '10px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                     <div style={{ fontSize: '0.82rem', lineHeight: 1.45 }}>
-                      <strong>Verify ownership via EDMC Sync (no price numbers):</strong> install{' '}
-                      <code>OrnisSync/load.py</code> in EDMC, paste your Sync Token, and open
-                      Carrier Management in-game.
+                      {isLegacyClaim ? (
+                        <>
+                          <strong>Upgrade to EDMC Sync required:</strong> manual cargo verification
+                          has been retired. Install <code>OrnisSync/load.py</code> in EDMC, paste
+                          your Sync Token, and open Carrier Management in-game to unlock your
+                          carrier (your saved settings are preserved).
+                        </>
+                      ) : (
+                        <>
+                          <strong>Verify ownership via EDMC Sync (no price numbers):</strong>{' '}
+                          install <code>OrnisSync/load.py</code> in EDMC, paste your Sync Token, and
+                          open Carrier Management in-game.
+                        </>
+                      )}
                     </div>
                     <div style={{ display: 'inline-flex', gap: '6px', flexWrap: 'wrap', flexShrink: 0 }}>
                       <a
@@ -969,9 +1020,9 @@ export function DashboardPage({
                           type="button"
                           className="btn btn-sm"
                           style={{ padding: '4px 9px', fontSize: '0.74rem' }}
-                          disabled={activeCarrier.status !== 'verified'}
+                          disabled={!isEdmcVerified}
                           title={
-                            activeCarrier.status !== 'verified'
+                            !isEdmcVerified
                               ? 'Verify ownership via EDMC Sync plugin first'
                               : 'Promote this order'
                           }
@@ -988,19 +1039,19 @@ export function DashboardPage({
             </section>
           </div>
 
-          {/* RIGHT COLUMN: OPTIONAL OVERRIDES & PROMOTIONS (VERIFIED OWNERS ONLY) */}
+          {/* RIGHT COLUMN: SETTINGS & PROMOTIONS (EDMC-VERIFIED OWNERS ONLY) */}
           <div className="dash-col">
             <div className="dash-panel">
-              {activeCarrier.status !== 'verified' ? (
+              {!isEdmcVerified ? (
                 <div className="dash-promo-box" style={{ gap: '8px' }}>
                   <strong style={{ fontSize: '0.88rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                     <ShieldCheck size={15} aria-hidden="true" style={{ color: 'var(--accent)' }} />
-                    <span>Verification Required</span>
+                    <span>{isLegacyClaim ? 'EDMC Plugin Migration Required' : 'Verification Required'}</span>
                   </strong>
                   <p className="muted" style={{ margin: 0, fontSize: '0.82rem', lineHeight: 1.5 }}>
-                    Overrides, Discord webhooks, and hauling promotions are locked until{' '}
-                    <strong>{activeCarrier.callsign}</strong> is verified via the Ornis EDMC Sync
-                    plugin.
+                    {isLegacyClaim
+                      ? `Manual cargo verification has been retired. Sync ${activeCarrier.callsign} once with the Ornis EDMC Sync plugin to unlock Settings, Discord webhooks, and Promotions — your existing settings are safely preserved.`
+                      : `Settings, Discord webhooks, and hauling promotions are locked until ${activeCarrier.callsign} is verified via the Ornis EDMC Sync plugin.`}
                   </p>
                   <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                     <a
@@ -1033,7 +1084,7 @@ export function DashboardPage({
                   onClick={() => setRightTab('overrides')}
                 >
                   <SlidersHorizontal size={13} aria-hidden="true" />
-                  <span>Overrides</span>
+                  <span>Settings</span>
                 </button>
                 <button
                   type="button"

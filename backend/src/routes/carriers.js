@@ -18,6 +18,7 @@ import {
   buildPromotionEmbed,
   getPublicOrigin,
   isValidDiscordWebhookUrl,
+  parseDiscordAlerts,
   sendDiscordEmbed,
   triggerThrottledArrivalSweep,
 } from '../carrier-discord.js';
@@ -130,7 +131,7 @@ router.get('/api/carriers', async (req, res) => {
     }
 
     if (verifiedOnly) {
-      where.push("cc.status = 'verified'");
+      where.push("cc.status = 'verified' AND cc.verified_via = 'edmc'");
     }
 
     let orderSql = origin ? 'ORDER BY distance_ly ASC, st.updated_at DESC' : 'ORDER BY st.updated_at DESC';
@@ -145,7 +146,7 @@ router.get('/api/carriers', async (req, res) => {
     const [rows] = await pool.query(
       `SELECT st.market_id, st.name, st.max_pad_size, st.distance_ls, st.updated_at,
               s.system_address, s.name AS system_name, s.x, s.y, s.z,
-              (cc.status = 'verified') AS verified,
+              (cc.status = 'verified' AND cc.verified_via = 'edmc') AS verified,
               (SELECT COUNT(*) FROM station_markets sm WHERE sm.market_id = st.market_id AND (sm.stock > 0 OR sm.demand > 0)) AS market_items,
               (SELECT COUNT(*) FROM carrier_promotions cp WHERE cp.market_id = st.market_id AND cp.expires_at > UTC_TIMESTAMP()) AS active_promotions
               ${selectDist}
@@ -248,7 +249,7 @@ router.get('/api/carriers/:id', async (req, res) => {
     const [carrierRows] = await pool.query(
       `SELECT st.market_id, st.name, st.station_type, st.max_pad_size, st.distance_ls, st.updated_at,
               s.system_address, s.name AS system_name, s.x, s.y, s.z,
-              (cc.status = 'verified') AS verified
+              (cc.status = 'verified' AND cc.verified_via = 'edmc') AS verified
        FROM stations st
        INNER JOIN systems s ON s.system_address = st.system_address
        LEFT JOIN carrier_claims cc ON cc.market_id = st.market_id
@@ -380,8 +381,8 @@ router.post('/api/carriers/verify', requireAuth, async (req, res) => {
       return;
     }
     const claim = claims[0];
-    if (claim.status === 'verified') {
-      res.json({ verified: true, status: 'verified' });
+    if (claim.status === 'verified' && claim.verified_via === 'edmc') {
+      res.json({ verified: true, status: 'verified', verified_via: 'edmc' });
       return;
     }
 
@@ -446,14 +447,14 @@ router.get('/api/dashboard', requireAuth, async (req, res) => {
 
     const [[carrierRows], [promoRows]] = await Promise.all([
       pool.query(
-        `SELECT cc.market_id, cc.callsign, cc.status, cc.challenge_commodity, cc.challenge_price,
+        `SELECT cc.market_id, cc.callsign, cc.status, cc.verified_via, cc.challenge_commodity, cc.challenge_price,
                 cc.verified_at, cc.created_at,
                 st.name AS station_name, st.distance_ls, st.max_pad_size, st.updated_at AS eddn_updated_at,
                 s.system_address, s.name AS system_name,
                 cem.services AS eddn_services,
                 cs.display_name, cs.docking_access, cs.notorious_allowed, cs.tariff_pct, cs.services,
                 cs.squadron_tag, cs.jump_destination, cs.jump_eta, cs.public_note, cs.is_public,
-                cs.discord_webhook_url, cs.discord_notify_jumps,
+                cs.discord_webhook_url, cs.discord_notify_jumps, cs.discord_alerts,
                 cs.updated_at AS settings_updated_at,
                 (SELECT COUNT(*) FROM station_markets sm WHERE sm.market_id = cc.market_id AND (sm.stock > 0 OR sm.demand > 0)) AS market_items,
                 (SELECT COUNT(*) FROM carrier_promotions cp WHERE cp.market_id = cc.market_id AND cp.user_id = cc.user_id AND cp.expires_at > UTC_TIMESTAMP()) AS active_promotions
@@ -463,7 +464,7 @@ router.get('/api/dashboard', requireAuth, async (req, res) => {
          LEFT JOIN carrier_eddn_meta cem ON cem.market_id = cc.market_id
          LEFT JOIN carrier_settings cs ON cs.market_id = cc.market_id
          WHERE cc.user_id = ?
-         ORDER BY (cc.status = 'verified') DESC, cc.created_at DESC`,
+         ORDER BY (cc.status = 'verified' AND cc.verified_via = 'edmc') DESC, cc.created_at DESC`,
         [req.user.id]
       ),
       pool.query(
@@ -473,7 +474,7 @@ router.get('/api/dashboard', requireAuth, async (req, res) => {
                 s.system_address, s.name AS system_name,
                 c.symbol AS commodity_symbol, c.name AS commodity_name,
                 sm.buy_price, sm.sell_price, sm.stock, sm.demand, sm.updated_at AS market_updated_at,
-                (cc.status = 'verified' AND cc.user_id = cp.user_id) AS owner_verified
+                (cc.status = 'verified' AND cc.verified_via = 'edmc' AND cc.user_id = cp.user_id) AS owner_verified
          FROM carrier_promotions cp
          INNER JOIN users u ON u.id = cp.user_id
          INNER JOIN stations st ON st.market_id = cp.market_id
@@ -492,6 +493,7 @@ router.get('/api/dashboard', requireAuth, async (req, res) => {
         market_id: String(r.market_id),
         callsign: r.station_name || r.callsign,
         status: r.status,
+        verified_via: r.verified_via || 'legacy',
         challenge_commodity: r.challenge_commodity,
         challenge_price: Number(r.challenge_price),
         verified_at: r.verified_at,
@@ -519,6 +521,7 @@ router.get('/api/dashboard', requireAuth, async (req, res) => {
             r.discord_notify_jumps !== null && r.discord_notify_jumps !== undefined
               ? Boolean(Number(r.discord_notify_jumps))
               : true,
+          discord_alerts: parseDiscordAlerts(r.discord_alerts, r.discord_notify_jumps),
           updated_at: r.settings_updated_at || null,
         },
       })),
@@ -553,13 +556,14 @@ router.put('/api/carriers/:marketId/settings', requireAuth, async (req, res) => 
     await ensureCarrierSettingsTable();
 
     const [claims] = await pool.query(
-      'SELECT user_id, status FROM carrier_claims WHERE market_id = ? LIMIT 1',
+      'SELECT user_id, status, verified_via FROM carrier_claims WHERE market_id = ? LIMIT 1',
       [marketId]
     );
     if (
       claims.length === 0 ||
       Number(claims[0].user_id) !== req.user.id ||
-      claims[0].status !== 'verified'
+      claims[0].status !== 'verified' ||
+      claims[0].verified_via !== 'edmc'
     ) {
       res.status(403).json({
         error:
@@ -568,18 +572,47 @@ router.put('/api/carriers/:marketId/settings', requireAuth, async (req, res) => 
       return;
     }
 
+    // Preserve EDMC-synced fields when owner only updates Squadron, Note, Visibility, or Discord alerts
+    const [existingSettings] = await pool.query(
+      `SELECT display_name, docking_access, notorious_allowed, tariff_pct, services,
+              jump_destination, jump_eta, discord_notify_jumps, discord_alerts
+       FROM carrier_settings
+       WHERE market_id = ?
+       LIMIT 1`,
+      [marketId]
+    );
+    const cur = existingSettings[0] ?? {};
+
     const body = req.body ?? {};
-    const displayName = typeof body.display_name === 'string' ? body.display_name.trim().slice(0, 96) : '';
-    const dockingAccess = ALLOWED_DOCKING_ACCESS.has(body.docking_access) ? body.docking_access : 'all';
-    const notoriousAllowed = body.notorious_allowed === false ? 0 : 1;
-    const tariffPct = Math.min(Math.max(Math.round(Number(body.tariff_pct ?? 0) || 0), 0), 100);
+    const displayName =
+      typeof body.display_name === 'string' && body.display_name.trim()
+        ? body.display_name.trim().slice(0, 96)
+        : cur.display_name || '';
+    const dockingAccess = ALLOWED_DOCKING_ACCESS.has(body.docking_access)
+      ? body.docking_access
+      : cur.docking_access || 'all';
+    const notoriousAllowed =
+      typeof body.notorious_allowed === 'boolean'
+        ? body.notorious_allowed
+          ? 1
+          : 0
+        : cur.notorious_allowed !== undefined && cur.notorious_allowed !== null
+          ? Number(cur.notorious_allowed)
+          : 1;
+    const tariffPct =
+      body.tariff_pct !== undefined
+        ? Math.min(Math.max(Math.round(Number(body.tariff_pct) || 0), 0), 100)
+        : Number(cur.tariff_pct ?? 0);
     const services = Array.isArray(body.services)
       ? [...new Set(body.services.filter((s) => typeof s === 'string' && ALLOWED_CARRIER_SERVICES.has(s)))]
-      : [];
+      : parseJsonArray(cur.services);
     const squadronTag = typeof body.squadron_tag === 'string' ? body.squadron_tag.trim().slice(0, 16) : '';
     const jumpDestination =
-      typeof body.jump_destination === 'string' ? body.jump_destination.trim().slice(0, 128) : '';
-    const jumpEta = typeof body.jump_eta === 'string' ? body.jump_eta.trim().slice(0, 64) : '';
+      typeof body.jump_destination === 'string'
+        ? body.jump_destination.trim().slice(0, 128)
+        : cur.jump_destination || '';
+    const jumpEta =
+      typeof body.jump_eta === 'string' ? body.jump_eta.trim().slice(0, 64) : cur.jump_eta || '';
     const publicNote = typeof body.public_note === 'string' ? body.public_note.trim().slice(0, 280) : '';
     const isPublic = body.is_public === false ? 0 : 1;
     const discordWebhookUrl =
@@ -590,14 +623,23 @@ router.put('/api/carriers/:marketId/settings', requireAuth, async (req, res) => 
       });
       return;
     }
-    const discordNotifyJumps = body.discord_notify_jumps === false ? 0 : 1;
+    const discordAlerts = parseDiscordAlerts(
+      body.discord_alerts ?? cur.discord_alerts,
+      body.discord_notify_jumps !== undefined
+        ? body.discord_notify_jumps
+          ? 1
+          : 0
+        : cur.discord_notify_jumps
+    );
+    const discordNotifyJumps =
+      discordAlerts.departure || discordAlerts.cancelled || discordAlerts.arrival ? 1 : 0;
 
     await pool.query(
       `INSERT INTO carrier_settings (
          market_id, user_id, display_name, docking_access, notorious_allowed, tariff_pct,
          services, squadron_tag, jump_destination, jump_eta, public_note, is_public,
-         discord_webhook_url, discord_notify_jumps
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         discord_webhook_url, discord_notify_jumps, discord_alerts
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
          user_id = VALUES(user_id),
          display_name = VALUES(display_name),
@@ -611,7 +653,8 @@ router.put('/api/carriers/:marketId/settings', requireAuth, async (req, res) => 
          public_note = VALUES(public_note),
          is_public = VALUES(is_public),
          discord_webhook_url = VALUES(discord_webhook_url),
-         discord_notify_jumps = VALUES(discord_notify_jumps)`,
+         discord_notify_jumps = VALUES(discord_notify_jumps),
+         discord_alerts = VALUES(discord_alerts)`,
       [
         marketId,
         req.user.id,
@@ -627,6 +670,7 @@ router.put('/api/carriers/:marketId/settings', requireAuth, async (req, res) => 
         isPublic,
         discordWebhookUrl,
         discordNotifyJumps,
+        JSON.stringify(discordAlerts),
       ]
     );
 
@@ -645,6 +689,7 @@ router.put('/api/carriers/:marketId/settings', requireAuth, async (req, res) => 
         is_public: Boolean(isPublic),
         discord_webhook_url: discordWebhookUrl,
         discord_notify_jumps: Boolean(discordNotifyJumps),
+        discord_alerts: discordAlerts,
         updated_at: new Date().toISOString(),
       },
     });
@@ -676,7 +721,7 @@ router.post('/api/carriers/:marketId/discord', requireAuth, async (req, res) => 
        LEFT JOIN systems s ON s.system_address = st.system_address
        LEFT JOIN carrier_eddn_meta cem ON cem.market_id = cc.market_id
        LEFT JOIN carrier_settings cs ON cs.market_id = cc.market_id
-       WHERE cc.market_id = ? AND cc.user_id = ? AND cc.status = 'verified'
+       WHERE cc.market_id = ? AND cc.user_id = ? AND cc.status = 'verified' AND cc.verified_via = 'edmc'
        LIMIT 1`,
       [marketId, req.user.id]
     );

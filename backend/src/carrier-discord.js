@@ -13,18 +13,57 @@ export const DOCKING_LABELS = {
 
 const ARRIVAL_DELAY_MS = (75 + 25) * 1000; // 1m 15s jump + 25s grace
 
+export function parseDiscordAlerts(val, legacyNotifyJumps = 1) {
+  const jumpDefault =
+    legacyNotifyJumps !== null && legacyNotifyJumps !== undefined
+      ? Boolean(Number(legacyNotifyJumps))
+      : true;
+  const defaults = {
+    departure: jumpDefault,
+    cancelled: jumpDefault,
+    arrival: jumpDefault,
+    promotions: true,
+  };
+  let obj = val;
+  if (typeof val === 'string' && val.trim()) {
+    try {
+      obj = JSON.parse(val);
+    } catch {
+      obj = null;
+    }
+  }
+  if (!obj || typeof obj !== 'object') return defaults;
+  return {
+    departure: obj.departure !== undefined ? Boolean(obj.departure) : defaults.departure,
+    cancelled: obj.cancelled !== undefined ? Boolean(obj.cancelled) : defaults.cancelled,
+    arrival: obj.arrival !== undefined ? Boolean(obj.arrival) : defaults.arrival,
+    promotions: obj.promotions !== undefined ? Boolean(obj.promotions) : defaults.promotions,
+  };
+}
+
 export function isValidDiscordWebhookUrl(url) {
   return typeof url === 'string' && DISCORD_WEBHOOK_RE.test(url.trim());
 }
 
+const SAFE_HOST_RE = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/;
+
 export function getPublicOrigin(req) {
-  if (req) {
-    const proto = req.get('x-forwarded-proto') || req.protocol || 'https';
-    const host = req.get('host');
-    if (host) return `${proto}://${host}`;
+  const configured = (process.env.PUBLIC_URL || process.env.APP_URL || '').trim();
+  if (configured && /^https?:\/\//i.test(configured)) {
+    return configured.replace(/\/+$/, '');
   }
-  const envOrigin = process.env.PUBLIC_URL || process.env.APP_URL || 'https://ornis.asterax.xyz';
-  return envOrigin.replace(/\/+$/, '');
+  if (req) {
+    const rawProto = String(req.get('x-forwarded-proto') || req.protocol || 'https')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const proto = rawProto === 'http' ? 'http' : 'https';
+    const host = String(req.get('host') || '').trim();
+    if (host && SAFE_HOST_RE.test(host)) {
+      return `${proto}://${host}`;
+    }
+  }
+  return 'https://ornis.asterax.xyz';
 }
 
 export async function sendDiscordEmbed(webhookUrl, embed) {
@@ -265,7 +304,7 @@ export async function confirmCarrierArrivalFromEddn(marketId, systemName) {
   try {
     const [rows] = await pool.query(
       `SELECT cs.market_id, cs.display_name, cs.docking_access, cs.jump_destination, cs.jump_eta,
-              cs.public_note, cs.discord_webhook_url, cs.discord_notify_jumps,
+              cs.public_note, cs.discord_webhook_url, cs.discord_notify_jumps, cs.discord_alerts,
               COALESCE(st.name, cc.callsign) AS callsign
        FROM carrier_settings cs
        LEFT JOIN stations st ON st.market_id = cs.market_id
@@ -288,7 +327,8 @@ export async function confirmCarrierArrivalFromEddn(marketId, systemName) {
     );
     if (Number(upd.affectedRows ?? 0) === 0) return;
 
-    if (row.discord_webhook_url && Number(row.discord_notify_jumps ?? 1) === 1) {
+    const alerts = parseDiscordAlerts(row.discord_alerts, row.discord_notify_jumps);
+    if (row.discord_webhook_url && alerts.arrival) {
       const embed = buildCarrierJumpEmbed(
         {
           callsign: row.callsign || `FC-${String(marketId).slice(-6)}`,
@@ -323,7 +363,7 @@ export async function processDueCarrierArrivals(origin = getPublicOrigin()) {
   try {
     const [rows] = await pool.query(
       `SELECT cs.market_id, cs.display_name, cs.docking_access, cs.jump_destination, cs.jump_eta,
-              cs.public_note, cs.discord_webhook_url, cs.discord_notify_jumps,
+              cs.public_note, cs.discord_webhook_url, cs.discord_notify_jumps, cs.discord_alerts,
               COALESCE(st.name, cc.callsign) AS callsign
        FROM carrier_settings cs
        LEFT JOIN stations st ON st.market_id = cs.market_id
@@ -360,7 +400,8 @@ export async function processDueCarrierArrivals(origin = getPublicOrigin()) {
         );
       }
 
-      if (row.discord_webhook_url && Number(row.discord_notify_jumps ?? 1) === 1) {
+      const alerts = parseDiscordAlerts(row.discord_alerts, row.discord_notify_jumps);
+      if (row.discord_webhook_url && alerts.arrival) {
         const embed = buildCarrierJumpEmbed(
           {
             callsign: row.callsign || `FC-${String(row.market_id).slice(-6)}`,

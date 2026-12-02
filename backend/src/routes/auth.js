@@ -24,6 +24,33 @@ const router = Router();
 
 const USERNAME_RE = /^[a-zA-Z0-9 _.-]{3,32}$/;
 
+// Tighter per-IP rate limiter for credential & recovery endpoints (15 req / 15 min)
+const authBuckets = new Map();
+const AUTH_RATE_LIMIT = 15;
+const AUTH_RATE_WINDOW_MS = 15 * 60 * 1000;
+// Precomputed dummy scrypt hash to prevent timing-based username enumeration on login
+const DUMMY_PASSWORD_HASH =
+  '00000000000000000000000000000000:' + '0'.repeat(128);
+
+function authRateLimit(req, res, next) {
+  const now = Date.now();
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  let bucket = authBuckets.get(ip);
+  if (!bucket || now > bucket.resetAt) {
+    bucket = { count: 0, resetAt: now + AUTH_RATE_WINDOW_MS };
+    if (authBuckets.size > 5000) authBuckets.clear();
+    authBuckets.set(ip, bucket);
+  }
+  bucket.count += 1;
+  if (bucket.count > AUTH_RATE_LIMIT) {
+    const retryAfter = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+    res.setHeader('Retry-After', String(retryAfter));
+    res.status(429).json({ error: 'Too many authentication attempts. Please wait and try again.' });
+    return;
+  }
+  next();
+}
+
 router.get('/api/auth/config', (_req, res) => {
   setPublicCache(res, 300, 600);
   res.json({
@@ -40,7 +67,7 @@ router.get('/api/auth/me', async (req, res) => {
       return;
     }
     const [claims] = await pool.query(
-      `SELECT cc.market_id, cc.callsign, cc.status, cc.challenge_commodity,
+      `SELECT cc.market_id, cc.callsign, cc.status, cc.verified_via, cc.challenge_commodity,
               cc.challenge_price, cc.verified_at, s.name AS system_name
        FROM carrier_claims cc
        LEFT JOIN stations st ON st.market_id = cc.market_id
@@ -53,6 +80,7 @@ router.get('/api/auth/me', async (req, res) => {
       user,
       claims: claims.map((c) => ({
         ...c,
+        verified_via: c.verified_via || 'legacy',
         challenge_price: Number(c.challenge_price),
       })),
     });
@@ -178,7 +206,7 @@ router.post('/api/auth/recovery-key/regenerate', requireAuth, async (req, res) =
   }
 });
 
-router.post('/api/auth/recover/key', async (req, res) => {
+router.post('/api/auth/recover/key', authRateLimit, async (req, res) => {
   const rawKey = typeof req.body?.recoveryKey === 'string' ? req.body.recoveryKey.trim() : '';
   const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
   const normalized = normalizeRecoveryKey(rawKey);
@@ -235,7 +263,7 @@ router.post('/api/auth/recover/key', async (req, res) => {
   }
 });
 
-router.post('/api/auth/recover/carrier/start', async (req, res) => {
+router.post('/api/auth/recover/carrier/start', authRateLimit, async (req, res) => {
   const callsign = typeof req.body?.callsign === 'string' ? req.body.callsign.trim().toUpperCase() : '';
   if (!callsign || callsign.length < 3 || callsign.length > 32) {
     res.status(400).json({ error: 'Enter your Fleet Carrier callsign (e.g. K4V-91B).' });
@@ -248,13 +276,14 @@ router.post('/api/auth/recover/carrier/start', async (req, res) => {
       `SELECT cc.market_id, cc.user_id, COALESCE(st.name, cc.callsign) AS callsign
        FROM carrier_claims cc
        LEFT JOIN stations st ON st.market_id = cc.market_id
-       WHERE cc.status = 'verified' AND (UPPER(cc.callsign) = ? OR UPPER(st.name) = ?)
+       WHERE cc.status = 'verified' AND cc.verified_via = 'edmc'
+         AND (UPPER(cc.callsign) = ? OR UPPER(st.name) = ?)
        LIMIT 1`,
       [callsign, callsign]
     );
     if (rows.length === 0) {
       res.status(404).json({
-        error: 'No EDDN-verified Fleet Carrier account found for that callsign.',
+        error: 'No verified Fleet Carrier account found for that callsign.',
       });
       return;
     }
@@ -265,7 +294,10 @@ router.post('/api/auth/recover/carrier/start', async (req, res) => {
     const challengePrice = 2101 + Math.floor(Math.random() * 799);
     const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
 
-    await pool.query('DELETE FROM carrier_recovery_challenges WHERE expires_at <= UTC_TIMESTAMP()');
+    await pool.query(
+      'DELETE FROM carrier_recovery_challenges WHERE expires_at <= UTC_TIMESTAMP() OR market_id = ?',
+      [String(claim.market_id)]
+    );
     await pool.query(
       `INSERT INTO carrier_recovery_challenges
          (id, user_id, market_id, callsign, challenge_commodity, challenge_price, expires_at)
@@ -294,7 +326,7 @@ router.post('/api/auth/recover/carrier/start', async (req, res) => {
   }
 });
 
-router.post('/api/auth/recover/carrier/complete', async (req, res) => {
+router.post('/api/auth/recover/carrier/complete', authRateLimit, async (req, res) => {
   const recoveryId = typeof req.body?.recoveryId === 'string' ? req.body.recoveryId.trim() : '';
   const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
 
@@ -367,7 +399,7 @@ router.post('/api/auth/recover/carrier/complete', async (req, res) => {
   }
 });
 
-router.post('/api/auth/login', async (req, res) => {
+router.post('/api/auth/login', authRateLimit, async (req, res) => {
   const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
@@ -382,6 +414,7 @@ router.post('/api/auth/login', async (req, res) => {
       [username]
     );
     if (rows.length === 0) {
+      await verifyPassword(password, DUMMY_PASSWORD_HASH).catch(() => {});
       res.status(401).json({ error: 'Invalid CMDR name or password.' });
       return;
     }

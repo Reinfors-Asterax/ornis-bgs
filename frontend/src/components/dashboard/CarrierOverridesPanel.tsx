@@ -1,14 +1,13 @@
 import type { Dispatch, FormEvent, SetStateAction } from 'react';
 import { Save, Send } from 'lucide-react';
-import type { CarrierSettings, DashboardCarrier, DockingAccess } from '../../types';
+import type { CarrierSettings, DashboardCarrier, DiscordAlerts } from '../../types';
 
-const DOCKING_OPTIONS: { id: DockingAccess; label: string }[] = [
-  { id: 'all', label: 'All' },
-  { id: 'squadronfriends', label: 'Squad & Friends' },
-  { id: 'squadron', label: 'Squadron' },
-  { id: 'friends', label: 'Friends' },
-  { id: 'none', label: 'Closed' },
-];
+const DEFAULT_ALERTS: DiscordAlerts = {
+  departure: true,
+  cancelled: true,
+  arrival: true,
+  promotions: true,
+};
 
 interface CarrierOverridesPanelProps {
   carrier: DashboardCarrier;
@@ -36,86 +35,41 @@ export function CarrierOverridesPanel({
   onSendDiscord,
 }: CarrierOverridesPanelProps) {
   const hasWebhook = Boolean(draft.discord_webhook_url || carrier.settings.discord_webhook_url);
+  const alerts: DiscordAlerts = {
+    ...DEFAULT_ALERTS,
+    ...(draft.discord_alerts ?? {}),
+  };
+
+  function toggleAlert(key: keyof DiscordAlerts, checked: boolean) {
+    setDraft((prev) => ({
+      ...prev,
+      discord_alerts: {
+        ...DEFAULT_ALERTS,
+        ...(prev.discord_alerts ?? {}),
+        [key]: checked,
+      },
+    }));
+  }
 
   return (
     <form className="dash-form" onSubmit={onSave}>
       <p className="muted" style={{ margin: 0, fontSize: '0.8rem', lineHeight: 1.45 }}>
-        Optional metadata EDDN doesn&apos;t broadcast (custom name, docking policy, planned jumps,
-        and hauler notes).
+        Carrier name, docking access, tariff, services, and jumps sync automatically from the Ornis
+        EDMC plugin. Configure Squadron tag, public note, and Discord alerts below.
       </p>
 
       <div className="dash-field-row">
-        <label className="dash-field">
-          <span>Carrier Name</span>
-          <input
-            type="text"
-            className="api-param-input"
-            maxLength={96}
-            placeholder="e.g. HMS Sovereign"
-            value={draft.display_name}
-            onChange={(e) => setDraft((prev) => ({ ...prev, display_name: e.target.value }))}
-          />
-        </label>
-        <label className="dash-field" style={{ maxInlineSize: '120px' }}>
-          <span>Squadron</span>
+        <label className="dash-field" style={{ maxInlineSize: '140px' }}>
+          <span>Squadron Tag</span>
           <input
             type="text"
             className="api-param-input mono"
             maxLength={16}
-            placeholder="ORNS"
+            placeholder="GFCM"
             value={draft.squadron_tag}
             onChange={(e) => setDraft((prev) => ({ ...prev, squadron_tag: e.target.value }))}
           />
         </label>
-      </div>
-
-      <div className="dash-field">
-        <span>Docking Access</span>
-        <div className="api-ai-stack-row" role="radiogroup" aria-label="Docking access">
-          {DOCKING_OPTIONS.map((opt) => {
-            const active = draft.docking_access === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                className={active ? 'api-ai-stack-pill active' : 'api-ai-stack-pill'}
-                onClick={() => setDraft((prev) => ({ ...prev, docking_access: opt.id }))}
-              >
-                {opt.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="dash-field-row">
-        <label className="dash-field">
-          <span>Next Planned Jump</span>
-          <input
-            type="text"
-            className="api-param-input"
-            maxLength={128}
-            placeholder="System name (optional)"
-            value={draft.jump_destination}
-            onChange={(e) => setDraft((prev) => ({ ...prev, jump_destination: e.target.value }))}
-          />
-        </label>
-        <label className="dash-field" style={{ maxInlineSize: '130px' }}>
-          <span>Jump ETA</span>
-          <input
-            type="text"
-            className="api-param-input"
-            maxLength={64}
-            placeholder="20:00 UTC"
-            value={draft.jump_eta}
-            onChange={(e) => setDraft((prev) => ({ ...prev, jump_eta: e.target.value }))}
-          />
-        </label>
-      </div>
-
-      <div className="dash-field-row">
         <label className="dash-field">
           <span>Public Note</span>
           <input
@@ -127,35 +81,9 @@ export function CarrierOverridesPanel({
             onChange={(e) => setDraft((prev) => ({ ...prev, public_note: e.target.value }))}
           />
         </label>
-        <label className="dash-field" style={{ maxInlineSize: '96px' }}>
-          <span>Tariff %</span>
-          <input
-            type="number"
-            min={0}
-            max={100}
-            className="api-param-input mono"
-            value={draft.tariff_pct}
-            onChange={(e) =>
-              setDraft((prev) => ({
-                ...prev,
-                tariff_pct: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
-              }))
-            }
-          />
-        </label>
       </div>
 
       <div className="dash-toggles">
-        <label className="dash-toggle">
-          <input
-            type="checkbox"
-            checked={draft.notorious_allowed}
-            onChange={(e) =>
-              setDraft((prev) => ({ ...prev, notorious_allowed: e.target.checked }))
-            }
-          />
-          <span>Allow notorious docking</span>
-        </label>
         <label className="dash-toggle">
           <input
             type="checkbox"
@@ -166,18 +94,19 @@ export function CarrierOverridesPanel({
         </label>
       </div>
 
-      <div className="dash-promo-box" style={{ gap: '8px' }}>
+      <div className="dash-promo-box" style={{ gap: '10px' }}>
         <strong
           style={{
-            fontSize: '0.82rem',
+            fontSize: '0.84rem',
             display: 'inline-flex',
             alignItems: 'center',
             gap: '6px',
           }}
         >
           <Send size={13} aria-hidden="true" />
-          <span>Discord Webhook</span>
+          <span>Discord Webhook &amp; Alerts</span>
         </strong>
+
         <label className="dash-field">
           <span>Webhook URL (kept private)</span>
           <input
@@ -191,16 +120,42 @@ export function CarrierOverridesPanel({
             }
           />
         </label>
-        <label className="dash-toggle">
-          <input
-            type="checkbox"
-            checked={draft.discord_notify_jumps ?? true}
-            onChange={(e) =>
-              setDraft((prev) => ({ ...prev, discord_notify_jumps: e.target.checked }))
-            }
-          />
-          <span>Auto-post jump alerts from EDMC plugin</span>
-        </label>
+
+        <div className="dash-toggles" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '6px 12px' }}>
+          <label className="dash-toggle">
+            <input
+              type="checkbox"
+              checked={alerts.departure}
+              onChange={(e) => toggleAlert('departure', e.target.checked)}
+            />
+            <span>Jump scheduled</span>
+          </label>
+          <label className="dash-toggle">
+            <input
+              type="checkbox"
+              checked={alerts.cancelled}
+              onChange={(e) => toggleAlert('cancelled', e.target.checked)}
+            />
+            <span>Jump cancelled</span>
+          </label>
+          <label className="dash-toggle">
+            <input
+              type="checkbox"
+              checked={alerts.arrival}
+              onChange={(e) => toggleAlert('arrival', e.target.checked)}
+            />
+            <span>Jump arrived</span>
+          </label>
+          <label className="dash-toggle">
+            <input
+              type="checkbox"
+              checked={alerts.promotions}
+              onChange={(e) => toggleAlert('promotions', e.target.checked)}
+            />
+            <span>Hauling promotions</span>
+          </label>
+        </div>
+
         <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
           <button
             type="button"
@@ -211,16 +166,19 @@ export function CarrierOverridesPanel({
             <Send size={12} aria-hidden="true" />
             <span>{discordBusy === 'status' ? 'Sending...' : 'Send Status to Discord'}</span>
           </button>
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={Boolean(discordBusy) || !hasWebhook}
-            onClick={() => onSendDiscord('jump')}
-          >
-            <Send size={12} aria-hidden="true" />
-            <span>{discordBusy === 'jump' ? 'Sending...' : 'Send Jump Alert'}</span>
-          </button>
+          {carrier.settings.jump_destination ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={Boolean(discordBusy) || !hasWebhook}
+              onClick={() => onSendDiscord('jump')}
+            >
+              <Send size={12} aria-hidden="true" />
+              <span>{discordBusy === 'jump' ? 'Sending...' : 'Send Jump Alert'}</span>
+            </button>
+          ) : null}
         </div>
+
         {discordFeedback ? (
           <p
             style={{
@@ -257,7 +215,7 @@ export function CarrierOverridesPanel({
         </button>
         <button type="submit" className="btn btn-primary btn-sm" disabled={saving}>
           <Save size={13} aria-hidden="true" />
-          <span>{saving ? 'Saving...' : 'Save Overrides'}</span>
+          <span>{saving ? 'Saving...' : 'Save Settings'}</span>
         </button>
       </div>
     </form>

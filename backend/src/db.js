@@ -115,7 +115,8 @@ async function isSchemaUpToDate() {
       `SELECT 1 FROM
          (SELECT system_count FROM factions LIMIT 0) _f,
          (SELECT is_carrier FROM stations LIMIT 0) _s,
-         (SELECT discord_webhook_url, discord_notify_jumps FROM carrier_settings LIMIT 0) _cs,
+         (SELECT discord_webhook_url, discord_notify_jumps, discord_alerts FROM carrier_settings LIMIT 0) _cs,
+         (SELECT verified_via FROM carrier_claims LIMIT 0) _cc,
          (SELECT user_id FROM user_edmc_tokens LIMIT 0) _et,
          (SELECT id FROM carrier_recovery_challenges LIMIT 0) _rc
        LIMIT 0`
@@ -160,6 +161,8 @@ export async function initDatabase() {
     ensureColumn('stations', 'is_carrier', 'TINYINT(1) NOT NULL DEFAULT 0'),
     ensureColumn('carrier_settings', 'discord_webhook_url', "VARCHAR(255) DEFAULT ''"),
     ensureColumn('carrier_settings', 'discord_notify_jumps', 'TINYINT(1) NOT NULL DEFAULT 1'),
+    ensureColumn('carrier_settings', 'discord_alerts', 'JSON DEFAULT NULL'),
+    ensureColumn('carrier_claims', 'verified_via', "VARCHAR(16) NOT NULL DEFAULT 'legacy'"),
   ]);
   await Promise.all([
     ensureIndex('factions', 'idx_factions_sys_count', 'system_count'),

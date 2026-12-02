@@ -13,6 +13,8 @@ interface DashboardAccountViewProps {
   edmcBusy: boolean;
   copiedEdmc: boolean;
   confirmDelete: boolean;
+  deletePassword: string;
+  deleteError: string | null;
   deletingAccount: boolean;
   onRegenerateRecoveryKey: () => void;
   onCopyRecoveryKey: () => void;
@@ -21,6 +23,7 @@ interface DashboardAccountViewProps {
   onCopyEdmcToken: () => void;
   onLogout: () => void;
   onSetConfirmDelete: (v: boolean) => void;
+  onSetDeletePassword: (v: string) => void;
   onDeleteAccount: () => void;
 }
 
@@ -35,6 +38,8 @@ export function DashboardAccountView({
   edmcBusy,
   copiedEdmc,
   confirmDelete,
+  deletePassword,
+  deleteError,
   deletingAccount,
   onRegenerateRecoveryKey,
   onCopyRecoveryKey,
@@ -43,6 +48,7 @@ export function DashboardAccountView({
   onCopyEdmcToken,
   onLogout,
   onSetConfirmDelete,
+  onSetDeletePassword,
   onDeleteAccount,
 }: DashboardAccountViewProps) {
   return (
@@ -230,14 +236,23 @@ export function DashboardAccountView({
         </button>
 
         {confirmDelete ? (
-          <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center' }}>
-            <span className="muted" style={{ fontSize: '0.78rem' }}>
-              Delete account?
-            </span>
+          <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <input
+              type="password"
+              className="api-param-input"
+              style={{ inlineSize: '165px', padding: '5px 9px', fontSize: '0.78rem' }}
+              placeholder="Confirm password..."
+              autoComplete="current-password"
+              value={deletePassword}
+              onChange={(e) => onSetDeletePassword(e.target.value)}
+            />
             <button
               type="button"
               className="btn btn-sm"
-              onClick={() => onSetConfirmDelete(false)}
+              onClick={() => {
+                onSetConfirmDelete(false);
+                onSetDeletePassword('');
+              }}
             >
               Cancel
             </button>
@@ -245,11 +260,14 @@ export function DashboardAccountView({
               type="button"
               className="btn btn-sm"
               style={{ color: 'var(--err)', borderColor: 'var(--err)' }}
-              disabled={deletingAccount}
+              disabled={deletingAccount || !deletePassword}
               onClick={onDeleteAccount}
             >
               {deletingAccount ? 'Deleting...' : 'Confirm Delete'}
             </button>
+            {deleteError ? (
+              <span style={{ fontSize: '0.76rem', color: 'var(--err)' }}>{deleteError}</span>
+            ) : null}
           </div>
         ) : (
           <button

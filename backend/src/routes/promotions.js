@@ -2,7 +2,12 @@ import { Router } from 'express';
 import { pool } from '../db.js';
 import { requireAuth } from '../auth.js';
 import { escapeLike, setPublicCache } from '../lib/http.js';
-import { buildPromotionEmbed, getPublicOrigin, sendDiscordEmbed } from '../carrier-discord.js';
+import {
+  buildPromotionEmbed,
+  getPublicOrigin,
+  parseDiscordAlerts,
+  sendDiscordEmbed,
+} from '../carrier-discord.js';
 
 const router = Router();
 const getRequestOrigin = (req) => getPublicOrigin(req);
@@ -26,7 +31,7 @@ router.get('/api/promotions', async (req, res) => {
       params.push(commodity.toLowerCase(), `%${escapeLike(commodity)}%`);
     }
     if (verifiedOnly) {
-      where.push("(cc.status = 'verified' AND cc.user_id = cp.user_id)");
+      where.push("(cc.status = 'verified' AND cc.verified_via = 'edmc' AND cc.user_id = cp.user_id)");
     }
     params.push(limit);
 
@@ -37,7 +42,7 @@ router.get('/api/promotions', async (req, res) => {
               s.system_address, s.name AS system_name,
               c.symbol AS commodity_symbol, c.name AS commodity_name,
               sm.buy_price, sm.sell_price, sm.stock, sm.demand, sm.updated_at AS market_updated_at,
-              (cc.status = 'verified' AND cc.user_id = cp.user_id) AS owner_verified
+              (cc.status = 'verified' AND cc.verified_via = 'edmc' AND cc.user_id = cp.user_id) AS owner_verified
        FROM carrier_promotions cp
        INNER JOIN users u ON u.id = cp.user_id
        INNER JOIN stations st ON st.market_id = cp.market_id
@@ -95,15 +100,15 @@ router.post('/api/promotions', requireAuth, async (req, res) => {
       return;
     }
 
-    // Only verified Fleet Carrier owners (linked via EDMC Sync plugin) may promote orders
+    // Only EDMC-verified Fleet Carrier owners may promote orders
     const [claimRows] = await pool.query(
-      "SELECT user_id FROM carrier_claims WHERE market_id = ? AND status = 'verified' LIMIT 1",
+      "SELECT user_id FROM carrier_claims WHERE market_id = ? AND status = 'verified' AND verified_via = 'edmc' LIMIT 1",
       [marketId]
     );
     if (claimRows.length === 0 || Number(claimRows[0].user_id) !== req.user.id) {
       res.status(403).json({
         error:
-          'Only the verified owner of this Fleet Carrier can publish orders. Link and verify your carrier with the Ornis EDMC Sync plugin first.',
+          'Only owners verified via the Ornis EDMC Sync plugin can publish orders. Sync your carrier with OrnisSync in EDMC first.',
       });
       return;
     }
@@ -131,7 +136,7 @@ router.post('/api/promotions', requireAuth, async (req, res) => {
 
     if (req.body?.notify_discord === true) {
       const [hookRows] = await pool.query(
-        `SELECT cs.discord_webhook_url, cs.display_name,
+        `SELECT cs.discord_webhook_url, cs.discord_notify_jumps, cs.discord_alerts, cs.display_name,
                 st.name AS carrier_name, s.name AS system_name,
                 c.name AS commodity_name, sm.buy_price, sm.sell_price, sm.stock, sm.demand
          FROM carrier_settings cs
@@ -143,7 +148,10 @@ router.post('/api/promotions', requireAuth, async (req, res) => {
          LIMIT 1`,
         [commodityId, commodityId, marketId, req.user.id]
       );
-      if (hookRows.length > 0) {
+      if (
+        hookRows.length > 0 &&
+        parseDiscordAlerts(hookRows[0].discord_alerts, hookRows[0].discord_notify_jumps).promotions
+      ) {
         const h = hookRows[0];
         const embed = buildPromotionEmbed(
           {
