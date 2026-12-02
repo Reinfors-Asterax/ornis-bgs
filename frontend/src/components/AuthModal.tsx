@@ -7,6 +7,7 @@ interface AuthModalProps {
   initialMode?: 'login' | 'signup';
   onClose: () => void;
   onAuthenticated: (user: AuthUser) => void;
+  onOpenLegal: () => void;
 }
 
 interface AuthConfig {
@@ -24,6 +25,7 @@ export function AuthModal({
   initialMode = 'login',
   onClose,
   onAuthenticated,
+  onOpenLegal,
 }: AuthModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -31,13 +33,16 @@ export function AuthModal({
   const [config, setConfig] = useState<AuthConfig>(DEFAULT_CONFIG);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [hasToken, setHasToken] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [widgetKey, setWidgetKey] = useState(0);
 
   useEffect(() => {
     if (!open) return;
     setMode(initialMode);
+    setAcceptedTerms(false);
     setError(null);
     setWidgetKey((k) => k + 1);
 
@@ -61,9 +66,14 @@ export function AuthModal({
     }
   }, [open]);
 
-  // Load/re-trigger ASTERLYTH SDK whenever the signup widget mounts
+  // Load/re-trigger ASTERLYTH SDK whenever the signup widget mounts and watch for token fill
   useEffect(() => {
-    if (!open || mode !== 'signup') return;
+    if (!open || mode !== 'signup') {
+      setHasToken(false);
+      return;
+    }
+
+    setHasToken(false);
     const scriptUrl = `${config.asterlythBaseUrl}/sdk/asterlyth.js`;
     const existing = document.querySelector<HTMLScriptElement>(
       `script[data-asterlyth-sdk="true"]`
@@ -76,6 +86,26 @@ export function AuthModal({
     script.defer = true;
     script.dataset.asterlythSdk = 'true';
     document.body.appendChild(script);
+
+    const checkToken = () => {
+      const input = formRef.current?.querySelector<HTMLInputElement>(
+        'input[name="asterlyth-token"]'
+      );
+      const ready = Boolean(input?.value && input.value.trim().length >= 8);
+      setHasToken(ready);
+    };
+
+    const form = formRef.current;
+    const observer = form ? new MutationObserver(checkToken) : null;
+    if (form && observer) {
+      observer.observe(form, { childList: true, subtree: true, attributes: true });
+    }
+    const poll = window.setInterval(checkToken, 300);
+
+    return () => {
+      observer?.disconnect();
+      window.clearInterval(poll);
+    };
   }, [open, mode, widgetKey, config.asterlythBaseUrl]);
 
   async function handleSubmit(e: React.FormEvent) {
@@ -90,6 +120,10 @@ export function AuthModal({
 
     let asterlythToken = '';
     if (mode === 'signup') {
+      if (!acceptedTerms) {
+        setError('Please accept the Terms of Use and Privacy Policy to continue.');
+        return;
+      }
       const tokenInput = formRef.current?.querySelector<HTMLInputElement>(
         'input[name="asterlyth-token"]'
       );
@@ -105,7 +139,7 @@ export function AuthModal({
       const endpoint = mode === 'signup' ? '/api/auth/signup' : '/api/auth/login';
       const body =
         mode === 'signup'
-          ? { username: trimmedUser, password, asterlythToken }
+          ? { username: trimmedUser, password, asterlythToken, acceptedTerms: true }
           : { username: trimmedUser, password };
 
       const res = await fetch(endpoint, {
@@ -223,31 +257,62 @@ export function AuthModal({
           </label>
 
           {mode === 'signup' ? (
-            <div className="asterlyth-wrap" key={widgetKey}>
-              <div
-                className="asterlyth-widget"
-                data-sitekey={config.asterlythSiteKey}
-                data-baseurl={config.asterlythBaseUrl}
-                data-mode="managed"
-                data-theme="auto"
-                data-lang="auto"
-              />
-            </div>
+            <>
+              <div className="asterlyth-wrap" key={widgetKey}>
+                <div
+                  className="asterlyth-widget"
+                  data-sitekey={config.asterlythSiteKey}
+                  data-baseurl={config.asterlythBaseUrl}
+                  data-mode="managed"
+                  data-theme="auto"
+                  data-lang="auto"
+                />
+              </div>
+
+              <label className="trade-checkbox" style={{ alignItems: 'flex-start', fontSize: '0.8rem' }}>
+                <input
+                  type="checkbox"
+                  checked={acceptedTerms}
+                  onChange={(e) => setAcceptedTerms(e.target.checked)}
+                  style={{ marginBlockStart: '2px' }}
+                />
+                <span className="muted">
+                  I agree to the Ornis{' '}
+                  <button
+                    type="button"
+                    className="link-btn"
+                    style={{ fontSize: 'inherit', display: 'inline' }}
+                    onClick={onOpenLegal}
+                  >
+                    Terms &amp; Privacy Policy
+                  </button>{' '}
+                  and anti-alt verification via ASTERLYTH.
+                </span>
+              </label>
+            </>
           ) : null}
 
           {error ? (
             <p style={{ color: 'var(--err)', margin: 0, fontSize: '0.84rem' }}>{error}</p>
           ) : null}
 
-          <button type="submit" className="btn btn-primary" disabled={submitting}>
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={submitting || (mode === 'signup' && (!hasToken || !acceptedTerms))}
+          >
             <ShieldCheck size={15} strokeWidth={1.75} aria-hidden="true" />
             <span>
               {submitting
                 ? mode === 'signup'
-                  ? 'Verifying...'
+                  ? 'Creating account...'
                   : 'Signing in...'
                 : mode === 'signup'
-                  ? 'Verify & Sign up'
+                  ? !hasToken
+                    ? 'Click verification above first'
+                    : !acceptedTerms
+                      ? 'Accept Terms & Privacy to continue'
+                      : 'Create account'
                   : 'Log in'}
             </span>
           </button>

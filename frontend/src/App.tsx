@@ -18,6 +18,7 @@ import { useWatchlist } from './lib/watchlist';
 import { LandingPage } from './components/LandingPage';
 import { CommandPalette } from './components/CommandPalette';
 import { AuthModal } from './components/AuthModal';
+import { LegalModal } from './components/LegalModal';
 
 const ExplorerPage = lazy(() =>
   import('./components/ExplorerPage').then((m) => ({ default: m.ExplorerPage }))
@@ -69,6 +70,7 @@ export function App() {
   const [claims, setClaims] = useState<CarrierClaim[]>([]);
   const [authOpen, setAuthOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
+  const [legalOpen, setLegalOpen] = useState(false);
 
   const refreshSession = useCallback(async () => {
     try {
@@ -411,7 +413,17 @@ export function App() {
       <footer className="site-footer">
         <div className="footer-inner">
           <span>Ornis — Elite Dangerous galaxy tracker</span>
-          <span className="mono">Not affiliated with Frontier Developments</span>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="link-btn"
+              style={{ fontSize: '0.8rem' }}
+              onClick={() => setLegalOpen(true)}
+            >
+              Privacy &amp; Terms
+            </button>
+            <span className="mono">Not affiliated with Frontier Developments</span>
+          </div>
         </div>
       </footer>
 
@@ -426,9 +438,20 @@ export function App() {
         open={authOpen}
         initialMode={authMode}
         onClose={() => setAuthOpen(false)}
+        onOpenLegal={() => setLegalOpen(true)}
         onAuthenticated={(loggedInUser) => {
           setUser(loggedInUser);
           void refreshSession();
+        }}
+      />
+
+      <LegalModal
+        open={legalOpen}
+        user={user}
+        onClose={() => setLegalOpen(false)}
+        onAccountDeleted={() => {
+          setUser(null);
+          setClaims([]);
         }}
       />
     </div>

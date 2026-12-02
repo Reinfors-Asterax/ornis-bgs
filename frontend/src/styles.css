@@ -2878,3 +2878,43 @@ tbody tr:last-child td {
   padding-block-start: 6px;
   border-block-start: 1px solid var(--border);
 }
+
+/* Legal / Privacy Modal */
+.legal-dialog {
+  inline-size: min(560px, calc(100vw - 32px));
+}
+
+.legal-body {
+  padding: 18px 20px 22px;
+  display: grid;
+  gap: 16px;
+  max-block-size: min(72dvh, 560px);
+  overflow-y: auto;
+  font-size: 0.86rem;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+
+.legal-section h3 {
+  margin: 0 0 6px;
+  font-size: 0.92rem;
+  color: var(--text);
+}
+
+.legal-section p {
+  margin: 0;
+}
+
+.legal-section ul {
+  margin: 0;
+  padding-inline-start: 18px;
+  display: grid;
+  gap: 5px;
+}
+
+.legal-danger-box {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--err) 40%, transparent);
+  background: var(--bg);
+}

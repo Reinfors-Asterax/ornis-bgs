@@ -1328,6 +1328,12 @@ app.post('/api/auth/signup', async (req, res) => {
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
   const asterlythToken =
     typeof req.body?.asterlythToken === 'string' ? req.body.asterlythToken.trim() : '';
+  const acceptedTerms = req.body?.acceptedTerms === true;
+
+  if (!acceptedTerms) {
+    res.status(400).json({ error: 'You must accept the Terms of Use and Privacy Policy.' });
+    return;
+  }
 
   if (!USERNAME_RE.test(username)) {
     res.status(400).json({
@@ -1417,6 +1423,36 @@ app.post('/api/auth/logout', async (req, res) => {
   } catch (err) {
     console.error('[API] /api/auth/logout error:', err.message);
     res.status(500).json({ error: 'Logout failed' });
+  }
+});
+
+app.delete('/api/auth/account', requireAuth, async (req, res) => {
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  if (!password) {
+    res.status(400).json({ error: 'Password confirmation is required to delete your account.' });
+    return;
+  }
+
+  try {
+    const [rows] = await pool.query('SELECT password_hash FROM users WHERE id = ? LIMIT 1', [
+      req.user.id,
+    ]);
+    if (rows.length === 0) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    const ok = await verifyPassword(password, rows[0].password_hash);
+    if (!ok) {
+      res.status(401).json({ error: 'Incorrect password.' });
+      return;
+    }
+
+    await pool.query('DELETE FROM users WHERE id = ?', [req.user.id]);
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[API] /api/auth/account DELETE error:', err.message);
+    res.status(500).json({ error: 'Failed to delete account' });
   }
 });
 
