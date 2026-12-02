@@ -123,6 +123,7 @@ export function DashboardPage({
   const [edmcStatus, setEdmcStatus] = useState<EdmcTokenStatus | null>(null);
   const [edmcToken, setEdmcToken] = useState<string | null>(null);
   const [edmcBusy, setEdmcBusy] = useState(false);
+  const [edmcError, setEdmcError] = useState<string | null>(null);
   const [copiedEdmc, setCopiedEdmc] = useState(false);
 
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -427,22 +428,30 @@ export function DashboardPage({
 
   async function generateEdmcToken() {
     setEdmcBusy(true);
+    setEdmcError(null);
     try {
       const res = await fetch('/api/edmc/token', {
         method: 'POST',
         credentials: 'same-origin',
       });
-      if (!res.ok) return;
-      const json = (await res.json()) as { token?: string; token_preview?: string };
-      if (json.token) {
-        setEdmcToken(json.token);
-        setCopiedEdmc(false);
-        setEdmcStatus({
-          has_token: true,
-          token_preview: json.token_preview ?? null,
-          last_used_at: null,
-        });
+      const json = (await res.json().catch(() => ({}))) as {
+        token?: string;
+        token_preview?: string;
+        error?: string;
+      };
+      if (!res.ok || !json.token) {
+        setEdmcError(json.error || `Failed to generate Sync Token (HTTP ${res.status}).`);
+        return;
       }
+      setEdmcToken(json.token);
+      setCopiedEdmc(false);
+      setEdmcStatus({
+        has_token: true,
+        token_preview: json.token_preview ?? null,
+        last_used_at: null,
+      });
+    } catch {
+      setEdmcError('Could not reach server to generate Sync Token.');
     } finally {
       setEdmcBusy(false);
     }
@@ -708,6 +717,10 @@ export function DashboardPage({
             </button>
           </div>
 
+          {edmcError ? (
+            <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--err)' }}>{edmcError}</p>
+          ) : null}
+
           {edmcToken ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               <span className="muted" style={{ fontSize: '0.78rem' }}>Sync Token:</span>
@@ -954,7 +967,11 @@ export function DashboardPage({
                       </button>
                     </div>
                   </div>
-                  {edmcToken ? (
+                  {edmcError ? (
+            <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--err)' }}>{edmcError}</p>
+          ) : null}
+
+          {edmcToken ? (
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                       <span className="muted" style={{ fontSize: '0.76rem' }}>Sync Token:</span>
                       <code className="mono" style={{ fontSize: '0.8rem', fontWeight: 600 }}>

@@ -290,7 +290,7 @@ CREATE TABLE IF NOT EXISTS carrier_recovery_challenges (
 CREATE TABLE IF NOT EXISTS user_edmc_tokens (
   user_id INT UNSIGNED NOT NULL,
   token_hash CHAR(64) NOT NULL,
-  token_preview VARCHAR(16) NOT NULL,
+  token_preview VARCHAR(32) NOT NULL,
   last_used_at DATETIME(3) DEFAULT NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (user_id),

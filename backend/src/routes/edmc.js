@@ -58,7 +58,7 @@ router.post('/api/edmc/token', requireAuth, async (req, res) => {
   try {
     const rawToken = `orns_${crypto.randomBytes(24).toString('base64url')}`;
     const tokenHash = sha256Hex(rawToken);
-    const tokenPreview = `${rawToken.slice(0, 10)}...${rawToken.slice(-4)}`;
+    const tokenPreview = `${rawToken.slice(0, 9)}...${rawToken.slice(-4)}`;
 
     await pool.query(
       `INSERT INTO user_edmc_tokens (user_id, token_hash, token_preview, last_used_at)
