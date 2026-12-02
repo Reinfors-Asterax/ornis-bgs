@@ -1,0 +1,238 @@
+export function buildOpenApiSpec(baseUrl) {
+  return {
+    openapi: '3.0.3',
+    info: {
+      title: 'Ornis Elite Dangerous BGS API',
+      version: '1.0.0',
+      description:
+        'Public read-only JSON API for live Elite Dangerous Background Simulation (BGS) telemetry sourced from EDDN. No API key required.',
+    },
+    servers: [{ url: baseUrl }],
+    paths: {
+      '/api/stats': {
+        get: {
+          tags: ['Galaxy'],
+          summary: 'Galaxy-wide summary statistics',
+          responses: {
+            200: { description: 'Counts of systems, factions, active conflicts, and latest tick.' },
+          },
+        },
+      },
+      '/api/ticks': {
+        get: {
+          tags: ['Galaxy'],
+          summary: 'Recent confirmed daily BGS ticks (UTC)',
+          parameters: [
+            {
+              name: 'limit',
+              in: 'query',
+              schema: { type: 'integer', minimum: 1, maximum: 60, default: 14 },
+              description: 'Number of tick records to return.',
+            },
+          ],
+          responses: { 200: { description: 'List of confirmed ticks ordered newest first.' } },
+        },
+      },
+      '/api/systems': {
+        get: {
+          tags: ['Systems'],
+          summary: 'Search and filter populated star systems',
+          parameters: [
+            { name: 'q', in: 'query', schema: { type: 'string' }, description: 'System name prefix.' },
+            {
+              name: 'state',
+              in: 'query',
+              schema: { type: 'string' },
+              description: 'Filter systems containing a faction in this BGS state (e.g. War, Boom).',
+            },
+            {
+              name: 'near',
+              in: 'query',
+              schema: { type: 'string' },
+              description: 'Reference system name for 3D distance search (e.g. Sol).',
+            },
+            {
+              name: 'radius',
+              in: 'query',
+              schema: { type: 'number', minimum: 1, maximum: 250, default: 30 },
+              description: 'Search radius in light-years when near is provided.',
+            },
+            {
+              name: 'sort',
+              in: 'query',
+              schema: { type: 'string', enum: ['updated', 'population', 'name', 'distance'] },
+              description: 'Sort order (defaults to distance when near is set, otherwise updated).',
+            },
+            {
+              name: 'limit',
+              in: 'query',
+              schema: { type: 'integer', minimum: 1, maximum: 100, default: 25 },
+            },
+            {
+              name: 'offset',
+              in: 'query',
+              schema: { type: 'integer', minimum: 0, default: 0 },
+            },
+          ],
+          responses: { 200: { description: 'Paginated list of systems.' } },
+        },
+      },
+      '/api/systems/{address}': {
+        get: {
+          tags: ['Systems'],
+          summary: 'Full system telemetry, factions, conflicts, stations, and 30d history',
+          parameters: [
+            {
+              name: 'address',
+              in: 'path',
+              required: true,
+              schema: { type: 'string', pattern: '^\\d+$' },
+              description: '64-bit Elite Dangerous SystemAddress (pass as string).',
+            },
+          ],
+          responses: {
+            200: { description: 'Detailed system object with factions, deltas, stations, conflicts, and history.' },
+            404: { description: 'System not found.' },
+          },
+        },
+      },
+      '/api/systems/{address}/nearby': {
+        get: {
+          tags: ['Systems'],
+          summary: 'Nearby populated systems with expansion slot counts',
+          parameters: [
+            {
+              name: 'address',
+              in: 'path',
+              required: true,
+              schema: { type: 'string', pattern: '^\\d+$' },
+              description: '64-bit SystemAddress of the origin system.',
+            },
+            {
+              name: 'radius',
+              in: 'query',
+              schema: { type: 'number', minimum: 1, maximum: 100, default: 20 },
+              description: 'Radius in light-years (20 Ly is standard BGS expansion range).',
+            },
+            {
+              name: 'limit',
+              in: 'query',
+              schema: { type: 'integer', minimum: 1, maximum: 50, default: 20 },
+            },
+          ],
+          responses: { 200: { description: 'Nearby systems sorted by distance.' } },
+        },
+      },
+      '/api/factions': {
+        get: {
+          tags: ['Factions'],
+          summary: 'Search minor factions',
+          parameters: [
+            { name: 'q', in: 'query', schema: { type: 'string' }, description: 'Faction name substring.' },
+            {
+              name: 'sort',
+              in: 'query',
+              schema: { type: 'string', enum: ['systems', 'name', 'updated'], default: 'systems' },
+            },
+            {
+              name: 'limit',
+              in: 'query',
+              schema: { type: 'integer', minimum: 1, maximum: 100, default: 25 },
+            },
+            {
+              name: 'offset',
+              in: 'query',
+              schema: { type: 'integer', minimum: 0, default: 0 },
+            },
+          ],
+          responses: { 200: { description: 'Paginated list of minor factions.' } },
+        },
+      },
+      '/api/factions/{id}': {
+        get: {
+          tags: ['Factions'],
+          summary: 'Faction metadata, summary metrics, system presence, and conflicts',
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              schema: { type: 'integer' },
+              description: 'Numeric Ornis faction ID.',
+            },
+          ],
+          responses: {
+            200: { description: 'Detailed faction object.' },
+            404: { description: 'Faction not found.' },
+          },
+        },
+      },
+      '/api/factions/{id}/history': {
+        get: {
+          tags: ['Factions'],
+          summary: 'Multi-system influence history for a faction',
+          parameters: [
+            { name: 'id', in: 'path', required: true, schema: { type: 'integer' } },
+            {
+              name: 'days',
+              in: 'query',
+              schema: { type: 'integer', minimum: 1, maximum: 90, default: 30 },
+            },
+          ],
+          responses: { 200: { description: 'Time-series snapshots across top 8 systems.' } },
+        },
+      },
+      '/api/conflicts': {
+        get: {
+          tags: ['Conflicts'],
+          summary: 'Search active or pending wars, civil wars, and elections',
+          parameters: [
+            { name: 'q', in: 'query', schema: { type: 'string' }, description: 'System or faction name.' },
+            {
+              name: 'type',
+              in: 'query',
+              schema: { type: 'string', enum: ['war', 'civilwar', 'election'] },
+            },
+            {
+              name: 'status',
+              in: 'query',
+              schema: { type: 'string', enum: ['active', 'pending'] },
+            },
+            {
+              name: 'limit',
+              in: 'query',
+              schema: { type: 'integer', minimum: 1, maximum: 100, default: 30 },
+            },
+            {
+              name: 'offset',
+              in: 'query',
+              schema: { type: 'integer', minimum: 0, default: 0 },
+            },
+          ],
+          responses: { 200: { description: 'Paginated list of conflicts.' } },
+        },
+      },
+      '/api/watchlist': {
+        get: {
+          tags: ['Squadron'],
+          summary: 'Batch telemetry for up to 24 systems and 24 factions',
+          parameters: [
+            {
+              name: 'systems',
+              in: 'query',
+              schema: { type: 'string' },
+              description: 'Comma-separated 64-bit SystemAddress strings.',
+            },
+            {
+              name: 'factions',
+              in: 'query',
+              schema: { type: 'string' },
+              description: 'Comma-separated numeric faction IDs.',
+            },
+          ],
+          responses: { 200: { description: 'Batch telemetry snapshot plus latestTick.' } },
+        },
+      },
+    },
+  };
+}

@@ -1,0 +1,633 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  ArrowUpDown,
+  Building2,
+  Check,
+  Layers,
+  Link2,
+  MapPin,
+  MessageSquare,
+  Pin,
+  Radar,
+  Swords,
+} from 'lucide-react';
+import type { NearbySystem, SystemDetail } from '../types';
+import {
+  distanceFromSol,
+  formatDelta,
+  formatDiscordSummary,
+  formatEdToken,
+  formatNumber,
+  formatRelativeTime,
+  formatUtcTime,
+  getSystemBgsAlerts,
+  parseStateTags,
+  stateTone,
+} from '../lib/format';
+import { FactionDonut } from './FactionDonut';
+import { InfluenceChart } from './InfluenceChart';
+
+type InspectorTab = 'overview' | 'factions' | 'nearby' | 'stations' | 'conflicts';
+type FactionSortKey = 'influence' | 'delta' | 'name';
+
+interface SystemInspectorProps {
+  detail: SystemDetail;
+  latestTick: string | null | undefined;
+  isWatched: boolean;
+  onToggleWatch: (address: string, name: string) => void;
+  onSelectSystem: (address: string) => void;
+  onSelectFaction: (id: number) => void;
+}
+
+const nearbyCache = new Map<string, { data: NearbySystem[]; expiresAt: number }>();
+
+export function SystemInspector({
+  detail,
+  latestTick,
+  isWatched,
+  onToggleWatch,
+  onSelectSystem,
+  onSelectFaction,
+}: SystemInspectorProps) {
+  const [tab, setTab] = useState<InspectorTab>('overview');
+  const [nearbySystems, setNearbySystems] = useState<NearbySystem[]>([]);
+  const [nearbyLoading, setNearbyLoading] = useState(false);
+  const [nearbyLoadedFor, setNearbyLoadedFor] = useState<string | null>(null);
+  const [sortKey, setSortKey] = useState<FactionSortKey>('influence');
+  const [sortAsc, setSortAsc] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedDiscord, setCopiedDiscord] = useState(false);
+
+  const address = detail.system.system_address;
+
+  useEffect(() => {
+    setTab('overview');
+    setNearbySystems([]);
+    setNearbyLoadedFor(null);
+  }, [address]);
+
+  // Lazy-load nearby 20 Ly systems only when the Nearby tab is opened
+  useEffect(() => {
+    if (tab !== 'nearby' || nearbyLoadedFor === address) return;
+    const cached = nearbyCache.get(address);
+    if (cached && Date.now() < cached.expiresAt) {
+      setNearbySystems(cached.data);
+      setNearbyLoadedFor(address);
+      return;
+    }
+
+    const controller = new AbortController();
+    setNearbyLoading(true);
+    fetch(`/api/systems/${address}/nearby?radius=20&limit=25`, { signal: controller.signal })
+      .then((res) => (res.ok ? (res.json() as Promise<{ data: NearbySystem[] }>) : { data: [] }))
+      .then((json) => {
+        setNearbySystems(json.data);
+        setNearbyLoadedFor(address);
+        if (nearbyCache.size > 40) nearbyCache.clear();
+        nearbyCache.set(address, { data: json.data, expiresAt: Date.now() + 30000 });
+      })
+      .catch(() => {
+        // Ignore abort/network errors
+      })
+      .finally(() => setNearbyLoading(false));
+
+    return () => controller.abort();
+  }, [tab, address, nearbyLoadedFor]);
+
+  const alerts = useMemo(
+    () => getSystemBgsAlerts(detail.factions, detail.system.updated_at, latestTick),
+    [detail.factions, detail.system.updated_at, latestTick]
+  );
+
+  const sortedFactions = useMemo(() => {
+    const copy = [...detail.factions];
+    copy.sort((a, b) => {
+      let cmp = 0;
+      if (sortKey === 'name') cmp = a.name.localeCompare(b.name);
+      else if (sortKey === 'delta') {
+        cmp = Number(a.influence_delta ?? 0) - Number(b.influence_delta ?? 0);
+      } else {
+        cmp = Number(a.influence) - Number(b.influence);
+      }
+      return sortAsc ? cmp : -cmp;
+    });
+    return copy;
+  }, [detail.factions, sortKey, sortAsc]);
+
+  function toggleSort(nextKey: FactionSortKey) {
+    if (sortKey === nextKey) setSortAsc((prev) => !prev);
+    else {
+      setSortKey(nextKey);
+      setSortAsc(nextKey === 'name');
+    }
+  }
+
+  async function copyShareLink() {
+    try {
+      await navigator.clipboard.writeText(`${window.location.origin}/#system/${address}`);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 1500);
+    } catch {
+      // Clipboard unavailable
+    }
+  }
+
+  async function copyDiscordReport() {
+    try {
+      await navigator.clipboard.writeText(formatDiscordSummary(detail, latestTick));
+      setCopiedDiscord(true);
+      setTimeout(() => setCopiedDiscord(false), 1500);
+    } catch {
+      // Clipboard unavailable
+    }
+  }
+
+  const stations = detail.stations ?? [];
+  const solDist = distanceFromSol(detail.system.x, detail.system.y, detail.system.z);
+
+  return (
+    <>
+      <div className="entity-banner">
+        <div className="inspector-hero-top">
+          <div>
+            <div className="inspector-title-row">
+              <h1 className="entity-banner-title">{detail.system.name}</h1>
+              {detail.system.allegiance ? (
+                <span className="banner-badge">{detail.system.allegiance}</span>
+              ) : null}
+            </div>
+            <div className="entity-banner-meta mono">
+              <MapPin size={13} strokeWidth={1.75} aria-hidden="true" />
+              <span>
+                {detail.system.x !== undefined
+                  ? `${Number(detail.system.x).toFixed(2)}, ${Number(detail.system.y).toFixed(
+                      2
+                    )}, ${Number(detail.system.z).toFixed(2)}`
+                  : `Addr ${address}`}
+              </span>
+              {solDist ? (
+                <>
+                  <span>·</span>
+                  <span>{solDist}</span>
+                </>
+              ) : null}
+              <span>·</span>
+              <span title={formatUtcTime(detail.system.updated_at)}>
+                Updated {formatRelativeTime(detail.system.updated_at)}
+              </span>
+            </div>
+          </div>
+
+          <div className="inspector-actions">
+            <button type="button" className="banner-btn" onClick={() => void copyDiscordReport()}>
+              {copiedDiscord ? (
+                <Check size={14} strokeWidth={1.75} aria-hidden="true" />
+              ) : (
+                <MessageSquare size={14} strokeWidth={1.75} aria-hidden="true" />
+              )}
+              <span>{copiedDiscord ? 'Copied' : 'Discord'}</span>
+            </button>
+            <button type="button" className="banner-btn" onClick={() => void copyShareLink()}>
+              {copiedLink ? (
+                <Check size={14} strokeWidth={1.75} aria-hidden="true" />
+              ) : (
+                <Link2 size={14} strokeWidth={1.75} aria-hidden="true" />
+              )}
+              <span>{copiedLink ? 'Copied' : 'Share'}</span>
+            </button>
+            <button
+              type="button"
+              className={isWatched ? 'banner-btn banner-btn-accent' : 'banner-btn'}
+              onClick={() => onToggleWatch(address, detail.system.name)}
+            >
+              <Pin size={14} strokeWidth={1.75} aria-hidden="true" />
+              <span>{isWatched ? 'Pinned' : 'Pin'}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="entity-banner-stats">
+          <div>
+            <span className="banner-stat-label">Controlling faction</span>
+            <span className="banner-stat-val">{detail.system.controlling_faction ?? '—'}</span>
+          </div>
+          <div>
+            <span className="banner-stat-label">Population</span>
+            <span className="banner-stat-val num">{formatNumber(detail.system.population)}</span>
+          </div>
+          <div>
+            <span className="banner-stat-label">Government</span>
+            <span className="banner-stat-val">{formatEdToken(detail.system.government)}</span>
+          </div>
+          <div>
+            <span className="banner-stat-label">Security</span>
+            <span className="banner-stat-val">{formatEdToken(detail.system.security)}</span>
+          </div>
+          <div>
+            <span className="banner-stat-label">Economy</span>
+            <span className="banner-stat-val">{formatEdToken(detail.system.economy)}</span>
+          </div>
+        </div>
+
+        {alerts.length > 0 ? (
+          <div className="bgs-alerts-row" role="status" aria-label="BGS threshold alerts">
+            {alerts.map((alert, idx) => (
+              <span key={`${alert.kind}-${idx}`} className={`state-pill state-${alert.tone}`}>
+                <AlertTriangle size={12} strokeWidth={1.75} aria-hidden="true" />
+                <span>{alert.label}</span>
+              </span>
+            ))}
+          </div>
+        ) : null}
+      </div>
+
+      <div className="underline-tabs" role="tablist" aria-label="System inspector views">
+        <button
+          type="button"
+          role="tab"
+          className="underline-tab"
+          aria-selected={tab === 'overview'}
+          onClick={() => setTab('overview')}
+        >
+          <Activity size={15} strokeWidth={1.75} aria-hidden="true" />
+          <span>Overview</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          className="underline-tab"
+          aria-selected={tab === 'factions'}
+          onClick={() => setTab('factions')}
+        >
+          <Layers size={15} strokeWidth={1.75} aria-hidden="true" />
+          <span>Factions &amp; States</span>
+          <span className="tab-count">{detail.factions.length}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          className="underline-tab"
+          aria-selected={tab === 'nearby'}
+          onClick={() => setTab('nearby')}
+        >
+          <Radar size={15} strokeWidth={1.75} aria-hidden="true" />
+          <span>Expansion 20 Ly</span>
+          {nearbyLoadedFor === address ? (
+            <span className="tab-count">{nearbySystems.length}</span>
+          ) : null}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          className="underline-tab"
+          aria-selected={tab === 'stations'}
+          onClick={() => setTab('stations')}
+        >
+          <Building2 size={15} strokeWidth={1.75} aria-hidden="true" />
+          <span>Stations</span>
+          <span className="tab-count">{stations.length}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          className="underline-tab"
+          aria-selected={tab === 'conflicts'}
+          onClick={() => setTab('conflicts')}
+        >
+          <Swords size={15} strokeWidth={1.75} aria-hidden="true" />
+          <span>Conflicts</span>
+          <span className="tab-count">{detail.conflicts.length}</span>
+        </button>
+      </div>
+
+      {tab === 'overview' ? (
+        <>
+          <div className="analytics-card">
+            <div className="analytics-card-head">
+              <h2 className="analytics-card-title">Faction influence share</h2>
+              <span className="mono muted" style={{ fontSize: '0.78rem' }}>
+                {detail.factions.length} / 7 slots
+              </span>
+            </div>
+            <FactionDonut factions={detail.factions} onSelectFaction={onSelectFaction} />
+          </div>
+
+          {detail.history.length >= 2 ? (
+            <div className="analytics-card">
+              <InfluenceChart history={detail.history} ticks={detail.ticks} />
+            </div>
+          ) : null}
+        </>
+      ) : null}
+
+      {tab === 'factions' ? (
+        <div className="inspector-card" style={{ padding: 0, overflow: 'hidden' }}>
+          <div
+            tabIndex={0}
+            role="region"
+            aria-labelledby="sys-factions-caption"
+            className="table-wrapper"
+            style={{ border: 'none', borderRadius: 0, maxBlockSize: 'none' }}
+          >
+            <table className="factions-table spacious-table">
+              <caption id="sys-factions-caption">
+                Present factions &amp; BGS states ({detail.factions.length})
+              </caption>
+              <thead>
+                <tr>
+                  <th>
+                    <button type="button" className="sort-th-btn" onClick={() => toggleSort('name')}>
+                      <span>Faction</span>
+                      <ArrowUpDown size={12} aria-hidden="true" />
+                    </button>
+                  </th>
+                  <th>
+                    <button
+                      type="button"
+                      className="sort-th-btn"
+                      onClick={() => toggleSort('influence')}
+                    >
+                      <span>Influence</span>
+                      <ArrowUpDown size={12} aria-hidden="true" />
+                    </button>
+                  </th>
+                  <th>
+                    <button
+                      type="button"
+                      className="sort-th-btn"
+                      onClick={() => toggleSort('delta')}
+                    >
+                      <span>Delta</span>
+                      <ArrowUpDown size={12} aria-hidden="true" />
+                    </button>
+                  </th>
+                  <th>Active, Pending &amp; Recovering</th>
+                  <th>Government</th>
+                  <th>Allegiance</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sortedFactions.map((fac) => {
+                  const pct = Math.max(0, Math.min(100, Number(fac.influence) * 100));
+                  const deltaStr = formatDelta(fac.influence_delta);
+                  const deltaVal = Number(fac.influence_delta ?? 0);
+                  const activeExtra = parseStateTags(fac.active_states).filter(
+                    (s) => s !== fac.state
+                  );
+                  const pending = parseStateTags(fac.pending_states);
+                  const recovering = parseStateTags(fac.recovering_states);
+                  return (
+                    <tr key={fac.faction_id}>
+                      <th>
+                        <button
+                          type="button"
+                          className="link-btn"
+                          onClick={() => onSelectFaction(fac.faction_id)}
+                        >
+                          {fac.name}
+                        </button>
+                      </th>
+                      <td>
+                        <div className="inline-bar-cell">
+                          <span className="mono" style={{ minInlineSize: '52px' }}>
+                            {pct.toFixed(1)}%
+                          </span>
+                          <div className="inline-bar-track" aria-hidden="true">
+                            <div className="inline-bar-fill" style={{ width: `${pct}%` }} />
+                          </div>
+                        </div>
+                      </td>
+                      <td
+                        className="mono"
+                        style={{
+                          color:
+                            deltaVal > 0.0005
+                              ? 'var(--ok)'
+                              : deltaVal < -0.0005
+                                ? 'var(--err)'
+                                : 'var(--text-3)',
+                        }}
+                      >
+                        {deltaStr ?? '—'}
+                      </td>
+                      <td>
+                        <div className="state-cell">
+                          <span className={stateTone(fac.state)}>{fac.state}</span>
+                          {activeExtra.map((st) => (
+                            <span key={`a-${st}`} className={stateTone(st)} title="Active state">
+                              {st}
+                            </span>
+                          ))}
+                          {pending.map((st) => (
+                            <span key={`p-${st}`} className="sub-state-tag" title="Pending state">
+                              Pending: {st}
+                            </span>
+                          ))}
+                          {recovering.map((st) => (
+                            <span
+                              key={`r-${st}`}
+                              className="sub-state-tag"
+                              title="Recovering state"
+                            >
+                              Recovering: {st}
+                            </span>
+                          ))}
+                        </div>
+                      </td>
+                      <td>{formatEdToken(fac.government)}</td>
+                      <td>{fac.allegiance ?? '—'}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : null}
+
+      {tab === 'nearby' ? (
+        <div className="inspector-card" style={{ padding: 0, overflow: 'hidden' }}>
+          {nearbyLoading ? (
+            <div style={{ padding: '20px' }}>
+              <div className="skeleton-stack">
+                <div className="skeleton-line" />
+                <div className="skeleton-line" />
+                <div className="skeleton-line" />
+              </div>
+            </div>
+          ) : nearbySystems.length === 0 ? (
+            <div className="detail-empty" style={{ minBlockSize: '220px' }}>
+              <Radar size={24} strokeWidth={1.5} aria-hidden="true" />
+              <p style={{ margin: 0 }}>
+                No other populated systems recorded within 20 Ly of {detail.system.name}.
+              </p>
+            </div>
+          ) : (
+            <div
+              tabIndex={0}
+              role="region"
+              aria-labelledby="nearby-systems-caption"
+              className="table-wrapper"
+              style={{ border: 'none', borderRadius: 0, maxBlockSize: 'none' }}
+            >
+              <table className="nearby-table spacious-table">
+                <caption id="nearby-systems-caption">
+                  Populated systems within 20 Ly expansion range ({nearbySystems.length})
+                </caption>
+                <thead>
+                  <tr>
+                    <th>System</th>
+                    <th>Distance</th>
+                    <th>Slots</th>
+                    <th>Controlling faction</th>
+                    <th>Population</th>
+                    <th>Allegiance</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {nearbySystems.map((ns) => {
+                    const openSlot = ns.faction_count < 7 && !ns.controller_present;
+                    return (
+                      <tr key={ns.system_address}>
+                        <th>
+                          <button
+                            type="button"
+                            className="link-btn"
+                            onClick={() => onSelectSystem(ns.system_address)}
+                          >
+                            {ns.name}
+                          </button>
+                        </th>
+                        <td className="mono">{Number(ns.distance_ly).toFixed(2)} Ly</td>
+                        <td>
+                          <div className="state-cell">
+                            <span
+                              className={
+                                ns.faction_count < 7
+                                  ? 'state-pill state-ok'
+                                  : 'state-pill state-warn'
+                              }
+                            >
+                              {ns.faction_count}/7
+                            </span>
+                            {ns.controller_present ? (
+                              <span className="sub-state-tag">Present</span>
+                            ) : openSlot ? (
+                              <span className="sub-state-tag">Open target</span>
+                            ) : null}
+                          </div>
+                        </td>
+                        <td>{ns.controlling_faction ?? '—'}</td>
+                        <td className="num">{formatNumber(ns.population)}</td>
+                        <td>{ns.allegiance ?? '—'}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {tab === 'stations' ? (
+        <div className="inspector-card" style={{ padding: 0, overflow: 'hidden' }}>
+          {stations.length === 0 ? (
+            <div className="detail-empty" style={{ minBlockSize: '200px' }}>
+              <Building2 size={24} strokeWidth={1.5} aria-hidden="true" />
+              <p style={{ margin: 0 }}>
+                No stations recorded for {detail.system.name} yet. Stations appear automatically as
+                commanders dock via EDDN.
+              </p>
+            </div>
+          ) : (
+            <div
+              tabIndex={0}
+              role="region"
+              aria-labelledby="sys-stations-caption"
+              className="table-wrapper"
+              style={{ border: 'none', borderRadius: 0, maxBlockSize: 'none' }}
+            >
+              <table className="nearby-table spacious-table">
+                <caption id="sys-stations-caption">
+                  Tracked stations &amp; assets ({stations.length})
+                </caption>
+                <thead>
+                  <tr>
+                    <th>Station</th>
+                    <th>Type</th>
+                    <th>Pad</th>
+                    <th>Controlling faction</th>
+                    <th>Economy</th>
+                    <th>Distance</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {stations.map((st) => (
+                    <tr key={st.market_id}>
+                      <th>{st.name}</th>
+                      <td>{st.station_type ?? '—'}</td>
+                      <td className="mono">{st.max_pad_size ?? '—'}</td>
+                      <td>{st.controlling_faction ?? '—'}</td>
+                      <td>{formatEdToken(st.economy)}</td>
+                      <td className="mono">
+                        {st.distance_ls !== null ? `${Math.round(st.distance_ls)} ls` : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {tab === 'conflicts' ? (
+        <div className="inspector-card">
+          {detail.conflicts.length === 0 ? (
+            <div className="detail-empty" style={{ minBlockSize: '200px' }}>
+              <Swords size={24} strokeWidth={1.5} aria-hidden="true" />
+              <p style={{ margin: 0 }}>
+                No active or pending conflicts in {detail.system.name}.
+              </p>
+            </div>
+          ) : (
+            <div className="conflict-grid" style={{ marginBlockEnd: 0 }}>
+              {detail.conflicts.map((c, idx) => (
+                <div className="conflict-card" key={`${c.faction1_name}-${c.faction2_name}-${idx}`}>
+                  <div className="conflict-head">
+                    <span
+                      className="state-pill state-danger"
+                      style={{ display: 'inline-flex', gap: '5px' }}
+                    >
+                      <Swords size={12} strokeWidth={1.75} aria-hidden="true" />
+                      <span>{c.war_type}</span>
+                    </span>
+                    <span className="muted" style={{ fontSize: '0.78rem' }}>
+                      {c.status}
+                    </span>
+                  </div>
+                  <div className="conflict-score">
+                    <span>{c.faction1_name}</span>
+                    <span className="mono">
+                      {c.faction1_won_days} — {c.faction2_won_days}
+                    </span>
+                    <span style={{ textAlign: 'right' }}>{c.faction2_name}</span>
+                  </div>
+                  {c.faction1_stake || c.faction2_stake ? (
+                    <div className="conflict-stakes muted">
+                      <span>Stake: {c.faction1_stake || 'None'}</span>
+                      <span>Stake: {c.faction2_stake || 'None'}</span>
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : null}
+    </>
+  );
+}

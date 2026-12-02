@@ -3,7 +3,7 @@ import { useCallback, useState } from 'react';
 const STORAGE_KEY = 'ornis:watchlist:v1';
 
 export interface WatchlistSystem {
-  address: number;
+  address: string;
   name: string;
 }
 
@@ -22,10 +22,19 @@ function readWatchlist(): WatchlistState {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return { systems: [], factions: [] };
     const parsed = JSON.parse(raw) as Partial<WatchlistState>;
-    return {
-      systems: Array.isArray(parsed.systems) ? parsed.systems.slice(0, 24) : [],
-      factions: Array.isArray(parsed.factions) ? parsed.factions.slice(0, 24) : [],
-    };
+    const systems = Array.isArray(parsed.systems)
+      ? parsed.systems
+          .slice(0, 24)
+          .map((s) => ({ address: String(s.address), name: String(s.name) }))
+          .filter((s) => /^\d+$/.test(s.address))
+      : [];
+    const factions = Array.isArray(parsed.factions)
+      ? parsed.factions
+          .slice(0, 24)
+          .map((f) => ({ id: Number(f.id), name: String(f.name) }))
+          .filter((f) => Number.isFinite(f.id) && f.id > 0)
+      : [];
+    return { systems, factions };
   } catch {
     return { systems: [], factions: [] };
   }
@@ -42,14 +51,15 @@ function saveWatchlist(state: WatchlistState): void {
 export function useWatchlist() {
   const [watchlist, setWatchlist] = useState<WatchlistState>(readWatchlist);
 
-  const toggleSystem = useCallback((address: number, name: string) => {
+  const toggleSystem = useCallback((address: string, name: string) => {
+    const addrStr = String(address);
     setWatchlist((prev) => {
-      const exists = prev.systems.some((s) => s.address === address);
+      const exists = prev.systems.some((s) => s.address === addrStr);
       const next: WatchlistState = {
         ...prev,
         systems: exists
-          ? prev.systems.filter((s) => s.address !== address)
-          : [{ address, name }, ...prev.systems].slice(0, 24),
+          ? prev.systems.filter((s) => s.address !== addrStr)
+          : [{ address: addrStr, name }, ...prev.systems].slice(0, 24),
       };
       saveWatchlist(next);
       return next;
@@ -71,7 +81,7 @@ export function useWatchlist() {
   }, []);
 
   const isSystemWatched = useCallback(
-    (address: number) => watchlist.systems.some((s) => s.address === address),
+    (address: string) => watchlist.systems.some((s) => s.address === String(address)),
     [watchlist.systems]
   );
 

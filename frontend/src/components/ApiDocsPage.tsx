@@ -1,121 +1,616 @@
-import { useState } from 'react';
-import { Check, Copy, Play } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Check, Copy, ExternalLink, Play, RotateCcw } from 'lucide-react';
 
 type SnippetLang = 'curl' | 'js' | 'python';
+type ResponseTab = 'live' | 'schema';
+
+interface ParamSpec {
+  name: string;
+  in: 'path' | 'query';
+  type: string;
+  required?: boolean;
+  defaultValue?: string;
+  placeholder?: string;
+  options?: string[];
+  description: string;
+}
 
 interface EndpointSpec {
   id: string;
+  group: 'Galaxy & Ticks' | 'Systems' | 'Factions' | 'Conflicts & Squadron';
   method: 'GET';
   path: string;
-  defaultRequest: string;
+  title: string;
   description: string;
-  params?: string;
+  params: ParamSpec[];
+  exampleResponse: string;
 }
 
 interface TryResult {
   status: number;
   ms: number;
+  remaining: string | null;
   body: string;
 }
 
 const ENDPOINTS: EndpointSpec[] = [
   {
     id: 'stats',
+    group: 'Galaxy & Ticks',
     method: 'GET',
     path: '/api/stats',
-    defaultRequest: '/api/stats',
+    title: 'Galaxy Statistics',
     description:
-      'Galaxy-wide counts of populated systems, tracked factions, active conflicts, and latest tick.',
-  },
-  {
-    id: 'systems',
-    method: 'GET',
-    path: '/api/systems',
-    defaultRequest: '/api/systems?state=War&near=Sol&radius=50&limit=10',
-    description:
-      'Search populated star systems by name, BGS state, or within a light-year radius of any reference system.',
-    params: 'q (prefix), state (War|CivilWar|Boom|Expansion|...), near (system name), radius (1-250 Ly), limit (1-100)',
-  },
-  {
-    id: 'system-detail',
-    method: 'GET',
-    path: '/api/systems/:address',
-    defaultRequest: '/api/systems/10477373803',
-    description:
-      'Full system telemetry including present factions, active conflicts, and 30-day influence history.',
-    params: 'address (64-bit Elite Dangerous SystemAddress)',
-  },
-  {
-    id: 'system-nearby',
-    method: 'GET',
-    path: '/api/systems/:address/nearby',
-    defaultRequest: '/api/systems/10477373803/nearby?radius=20&limit=10',
-    description:
-      'Find populated star systems within a 3D light-year radius (default 20 Ly expansion range).',
-    params: 'radius (1-100 Ly, default 20), limit (1-50, default 20)',
-  },
-  {
-    id: 'factions',
-    method: 'GET',
-    path: '/api/factions',
-    defaultRequest: '/api/factions?limit=5',
-    description: 'Search minor factions by name ordered by number of systems present.',
-    params: 'q (substring), limit (1-100, default 25)',
-  },
-  {
-    id: 'faction-detail',
-    method: 'GET',
-    path: '/api/factions/:id',
-    defaultRequest: '/api/factions/1',
-    description: 'Minor faction metadata and all systems where the faction currently has presence.',
-    params: 'id (numeric faction ID)',
-  },
-  {
-    id: 'conflicts',
-    method: 'GET',
-    path: '/api/conflicts',
-    defaultRequest: '/api/conflicts?type=war&limit=10',
-    description: 'Search active or pending wars, civil wars, and elections by system or faction name.',
-    params: 'q (system or faction), type (war | civilwar | election), status (active | pending), limit (1-100)',
+      'Returns live totals for populated systems, tracked minor factions, active/pending conflicts, and the latest confirmed UTC tick.',
+    params: [],
+    exampleResponse: `{
+  "systems": 20482,
+  "factions": 74190,
+  "activeConflicts": 1342,
+  "latestTick": "2026-12-01T14:22:10.000Z"
+}`,
   },
   {
     id: 'ticks',
+    group: 'Galaxy & Ticks',
     method: 'GET',
     path: '/api/ticks',
-    defaultRequest: '/api/ticks?limit=5',
-    description: 'Recent detected daily BGS tick timestamps in UTC.',
-    params: 'limit (1-60, default 14)',
+    title: 'Daily BGS Ticks',
+    description: 'Recent confirmed daily BGS tick timestamps in UTC (detected via multi-system quorum).',
+    params: [
+      {
+        name: 'limit',
+        in: 'query',
+        type: 'integer (1–60)',
+        defaultValue: '14',
+        placeholder: '14',
+        description: 'Maximum number of tick records to return.',
+      },
+    ],
+    exampleResponse: `{
+  "data": [
+    {
+      "id": 42,
+      "tick_time": "2026-12-01T14:22:10.000Z",
+      "detected_at": "2026-12-01T14:26:03.000Z"
+    }
+  ]
+}`,
+  },
+  {
+    id: 'systems',
+    group: 'Systems',
+    method: 'GET',
+    path: '/api/systems',
+    title: 'Search Systems',
+    description:
+      'Search populated star systems by name prefix, active BGS state, or 3D light-year radius around a reference system.',
+    params: [
+      {
+        name: 'q',
+        in: 'query',
+        type: 'string',
+        placeholder: 'e.g. Sol',
+        description: 'System name prefix filter.',
+      },
+      {
+        name: 'state',
+        in: 'query',
+        type: 'enum',
+        defaultValue: 'War',
+        options: [
+          '',
+          'War',
+          'CivilWar',
+          'Election',
+          'Boom',
+          'Expansion',
+          'Investment',
+          'Outbreak',
+          'Famine',
+          'Lockdown',
+          'Bust',
+          'Retreat',
+        ],
+        description: 'Only systems where at least one faction is in this BGS state.',
+      },
+      {
+        name: 'near',
+        in: 'query',
+        type: 'string',
+        defaultValue: 'Sol',
+        placeholder: 'e.g. Sol',
+        description: 'Origin system name for 3D spherical distance search.',
+      },
+      {
+        name: 'radius',
+        in: 'query',
+        type: 'number (1–250)',
+        defaultValue: '50',
+        placeholder: '30',
+        description: 'Radius in light-years when "near" is specified.',
+      },
+      {
+        name: 'sort',
+        in: 'query',
+        type: 'enum',
+        options: ['', 'updated', 'population', 'name', 'distance'],
+        description: 'Sort order (defaults to distance when "near" is set).',
+      },
+      {
+        name: 'limit',
+        in: 'query',
+        type: 'integer (1–100)',
+        defaultValue: '10',
+        placeholder: '25',
+        description: 'Results per page.',
+      },
+      {
+        name: 'offset',
+        in: 'query',
+        type: 'integer (0+)',
+        placeholder: '0',
+        description: 'Pagination offset. Use when hasMore is true.',
+      },
+    ],
+    exampleResponse: `{
+  "origin": { "system_address": "10477373803", "name": "Sol" },
+  "radius": 50,
+  "offset": 0,
+  "limit": 10,
+  "hasMore": true,
+  "data": [
+    {
+      "system_address": "3657265287866",
+      "name": "Alpha Centauri",
+      "population": 12450000,
+      "allegiance": "Federation",
+      "controlling_faction": "Hutton Orbital Truckers Co-Operative",
+      "distance_ly": 4.38,
+      "updated_at": "2026-12-01T18:10:00.000Z"
+    }
+  ]
+}`,
+  },
+  {
+    id: 'system-detail',
+    group: 'Systems',
+    method: 'GET',
+    path: '/api/systems/:address',
+    title: 'System Details & History',
+    description:
+      'Complete system snapshot: metadata, present factions with last-tick influence deltas, active conflicts, docked stations, 30-day history, and tick timestamps.',
+    params: [
+      {
+        name: 'address',
+        in: 'path',
+        type: 'string (64-bit int)',
+        required: true,
+        defaultValue: '10477373803',
+        placeholder: '10477373803',
+        description: 'Elite Dangerous SystemAddress (always handle as string).',
+      },
+    ],
+    exampleResponse: `{
+  "system": {
+    "system_address": "10477373803",
+    "name": "Sol",
+    "population": 22780871744,
+    "controlling_faction": "Mother Gaia"
+  },
+  "factions": [
+    {
+      "faction_id": 12,
+      "name": "Mother Gaia",
+      "influence": 0.6142,
+      "influence_delta": 0.0125,
+      "state": "Boom",
+      "active_states": [{ "State": "Boom" }],
+      "pending_states": [],
+      "recovering_states": []
+    }
+  ],
+  "conflicts": [],
+  "stations": [
+    {
+      "market_id": "3228827136",
+      "name": "Abraham Lincoln",
+      "station_type": "Orbis",
+      "max_pad_size": "L",
+      "controlling_faction": "Mother Gaia"
+    }
+  ],
+  "history": [],
+  "ticks": ["2026-12-01T14:22:10.000Z"]
+}`,
+  },
+  {
+    id: 'system-nearby',
+    group: 'Systems',
+    method: 'GET',
+    path: '/api/systems/:address/nearby',
+    title: 'Nearby Expansion Targets',
+    description:
+      'Populated systems within a 3D radius (default 20 Ly expansion range), including faction slot counts (X/7) and whether the origin controller is already present.',
+    params: [
+      {
+        name: 'address',
+        in: 'path',
+        type: 'string (64-bit int)',
+        required: true,
+        defaultValue: '10477373803',
+        placeholder: '10477373803',
+        description: 'Origin SystemAddress.',
+      },
+      {
+        name: 'radius',
+        in: 'query',
+        type: 'number (1–100)',
+        defaultValue: '20',
+        placeholder: '20',
+        description: 'Radius in light-years.',
+      },
+      {
+        name: 'limit',
+        in: 'query',
+        type: 'integer (1–50)',
+        defaultValue: '10',
+        placeholder: '20',
+        description: 'Maximum nearby systems returned.',
+      },
+    ],
+    exampleResponse: `{
+  "origin": { "system_address": "10477373803", "name": "Sol" },
+  "radius": 20,
+  "data": [
+    {
+      "system_address": "3657265287866",
+      "name": "Alpha Centauri",
+      "distance_ly": 4.38,
+      "faction_count": 6,
+      "controller_present": 0,
+      "controlling_faction": "Hutton Orbital Truckers Co-Operative"
+    }
+  ]
+}`,
+  },
+  {
+    id: 'factions',
+    group: 'Factions',
+    method: 'GET',
+    path: '/api/factions',
+    title: 'Search Factions',
+    description: 'Search minor factions by name substring, ordered by system presence count.',
+    params: [
+      {
+        name: 'q',
+        in: 'query',
+        type: 'string',
+        placeholder: 'e.g. Pilots Federation',
+        description: 'Case-insensitive substring match on faction name.',
+      },
+      {
+        name: 'sort',
+        in: 'query',
+        type: 'enum',
+        defaultValue: 'systems',
+        options: ['systems', 'name', 'updated'],
+        description: 'Sort order.',
+      },
+      {
+        name: 'limit',
+        in: 'query',
+        type: 'integer (1–100)',
+        defaultValue: '10',
+        placeholder: '25',
+        description: 'Results per page.',
+      },
+      {
+        name: 'offset',
+        in: 'query',
+        type: 'integer (0+)',
+        placeholder: '0',
+        description: 'Pagination offset.',
+      },
+    ],
+    exampleResponse: `{
+  "offset": 0,
+  "limit": 10,
+  "hasMore": true,
+  "data": [
+    {
+      "id": 1,
+      "name": "Pilots' Federation Local Branch",
+      "allegiance": "Independent",
+      "government": "Democracy",
+      "system_count": 12,
+      "updated_at": "2026-12-01T18:05:00.000Z"
+    }
+  ]
+}`,
+  },
+  {
+    id: 'faction-detail',
+    group: 'Factions',
+    method: 'GET',
+    path: '/api/factions/:id',
+    title: 'Faction Details & Presence',
+    description:
+      'Minor faction profile, aggregated control/population summary, active conflicts, and every system where the faction is present (with influence deltas).',
+    params: [
+      {
+        name: 'id',
+        in: 'path',
+        type: 'integer',
+        required: true,
+        defaultValue: '1',
+        placeholder: '1',
+        description: 'Numeric faction ID from /api/factions.',
+      },
+    ],
+    exampleResponse: `{
+  "faction": { "id": 1, "name": "Mother Gaia", "allegiance": "Federation" },
+  "summary": {
+    "total_systems": 8,
+    "controlled_systems": 5,
+    "controlled_population": 25400000000,
+    "avg_influence": 0.421,
+    "active_conflicts": 1,
+    "state_counts": { "Boom": 5, "War": 1, "None": 2 }
+  },
+  "systems": [],
+  "conflicts": []
+}`,
+  },
+  {
+    id: 'faction-history',
+    group: 'Factions',
+    method: 'GET',
+    path: '/api/factions/:id/history',
+    title: 'Faction Multi-System History',
+    description: 'Influence snapshots across the faction’s top 8 systems over 1–90 days.',
+    params: [
+      {
+        name: 'id',
+        in: 'path',
+        type: 'integer',
+        required: true,
+        defaultValue: '1',
+        placeholder: '1',
+        description: 'Numeric faction ID.',
+      },
+      {
+        name: 'days',
+        in: 'query',
+        type: 'integer (1–90)',
+        defaultValue: '30',
+        placeholder: '30',
+        description: 'Lookback window in days.',
+      },
+    ],
+    exampleResponse: `{
+  "data": [
+    {
+      "system_address": "10477373803",
+      "system_name": "Sol",
+      "influence": 0.6142,
+      "state": "Boom",
+      "recorded_at": "2026-12-01T15:00:00.000Z"
+    }
+  ],
+  "ticks": ["2026-12-01T14:22:10.000Z"]
+}`,
+  },
+  {
+    id: 'conflicts',
+    group: 'Conflicts & Squadron',
+    method: 'GET',
+    path: '/api/conflicts',
+    title: 'Active & Pending Conflicts',
+    description: 'Filter wars, civil wars, and elections by system/faction name, type, and status.',
+    params: [
+      {
+        name: 'q',
+        in: 'query',
+        type: 'string',
+        placeholder: 'System or faction name',
+        description: 'Matches system name or either participating faction.',
+      },
+      {
+        name: 'type',
+        in: 'query',
+        type: 'enum',
+        defaultValue: 'war',
+        options: ['', 'war', 'civilwar', 'election'],
+        description: 'Conflict type filter.',
+      },
+      {
+        name: 'status',
+        in: 'query',
+        type: 'enum',
+        options: ['', 'active', 'pending'],
+        description: 'Conflict status filter.',
+      },
+      {
+        name: 'limit',
+        in: 'query',
+        type: 'integer (1–100)',
+        defaultValue: '10',
+        placeholder: '30',
+        description: 'Results per page.',
+      },
+      {
+        name: 'offset',
+        in: 'query',
+        type: 'integer (0+)',
+        placeholder: '0',
+        description: 'Pagination offset.',
+      },
+    ],
+    exampleResponse: `{
+  "offset": 0,
+  "limit": 10,
+  "hasMore": true,
+  "data": [
+    {
+      "system_address": "10477373803",
+      "system_name": "Sol",
+      "war_type": "war",
+      "status": "active",
+      "faction1_name": "Faction A",
+      "faction1_stake": "Abraham Lincoln",
+      "faction1_won_days": 2,
+      "faction2_name": "Faction B",
+      "faction2_stake": "",
+      "faction2_won_days": 1
+    }
+  ]
+}`,
+  },
+  {
+    id: 'watchlist',
+    group: 'Conflicts & Squadron',
+    method: 'GET',
+    path: '/api/watchlist',
+    title: 'Batch Squadron Watchlist',
+    description:
+      'Fetch live telemetry for up to 24 systems and 24 factions in a single HTTP request — ideal for Discord bots and daily briefings.',
+    params: [
+      {
+        name: 'systems',
+        in: 'query',
+        type: 'csv (strings)',
+        defaultValue: '10477373803',
+        placeholder: '10477373803,3657265287866',
+        description: 'Comma-separated 64-bit SystemAddress values (max 24).',
+      },
+      {
+        name: 'factions',
+        in: 'query',
+        type: 'csv (integers)',
+        defaultValue: '1',
+        placeholder: '1,2,3',
+        description: 'Comma-separated faction IDs (max 24).',
+      },
+    ],
+    exampleResponse: `{
+  "latestTick": "2026-12-01T14:22:10.000Z",
+  "systems": [
+    {
+      "system_address": "10477373803",
+      "name": "Sol",
+      "controlling_faction": "Mother Gaia",
+      "controlling_influence": 0.6142,
+      "controlling_state": "Boom",
+      "conflict_count": 0,
+      "faction_count": 7
+    }
+  ],
+  "factions": [
+    {
+      "id": 1,
+      "name": "Mother Gaia",
+      "system_count": 8,
+      "controlled_systems": 5,
+      "avg_influence": 0.421,
+      "conflict_count": 1
+    }
+  ]
+}`,
   },
 ];
+
+const GROUPS: EndpointSpec['group'][] = [
+  'Galaxy & Ticks',
+  'Systems',
+  'Factions',
+  'Conflicts & Squadron',
+];
+
+function buildInitialParamState(): Record<string, Record<string, string>> {
+  const out: Record<string, Record<string, string>> = {};
+  for (const ep of ENDPOINTS) {
+    out[ep.id] = {};
+    for (const p of ep.params) {
+      out[ep.id][p.name] = p.defaultValue ?? '';
+    }
+  }
+  return out;
+}
+
+function buildRequestPath(ep: EndpointSpec, values: Record<string, string>): string {
+  let path = ep.path;
+  const query = new URLSearchParams();
+
+  for (const p of ep.params) {
+    const val = (values[p.name] ?? '').trim();
+    if (p.in === 'path') {
+      path = path.replace(`:${p.name}`, encodeURIComponent(val || p.defaultValue || '1'));
+    } else if (val) {
+      query.set(p.name, val);
+    }
+  }
+
+  const qs = query.toString();
+  return qs ? `${path}?${qs}` : path;
+}
 
 function buildSnippet(lang: SnippetLang, origin: string, reqPath: string): string {
   const url = `${origin}${reqPath}`;
   if (lang === 'curl') return `curl -s "${url}"`;
-  if (lang === 'js') return `const res = await fetch("${url}");\nconst data = await res.json();`;
-  return `import requests\ndata = requests.get("${url}", timeout=10).json()`;
+  if (lang === 'js') {
+    return `const res = await fetch("${url}");\nif (!res.ok) throw new Error(\`HTTP \${res.status}\`);\nconst data = await res.json();`;
+  }
+  return `import requests\n\nres = requests.get("${url}", timeout=10)\nres.raise_for_status()\ndata = res.json()`;
 }
 
 export function ApiDocsPage() {
   const [selectedId, setSelectedId] = useState(ENDPOINTS[0].id);
   const [lang, setLang] = useState<SnippetLang>('curl');
-  const [requestPaths, setRequestPaths] = useState<Record<string, string>>(() =>
-    Object.fromEntries(ENDPOINTS.map((e) => [e.id, e.defaultRequest]))
+  const [responseTab, setResponseTab] = useState<ResponseTab>('schema');
+  const [paramValues, setParamValues] = useState<Record<string, Record<string, string>>>(
+    buildInitialParamState
   );
   const [results, setResults] = useState<Record<string, TryResult>>({});
   const [loading, setLoading] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:4000';
   const activeEp = ENDPOINTS.find((e) => e.id === selectedId) ?? ENDPOINTS[0];
-  const reqPath = requestPaths[activeEp.id] || activeEp.defaultRequest;
+  const activeValues = paramValues[activeEp.id] ?? {};
+  const reqPath = useMemo(
+    () => buildRequestPath(activeEp, activeValues),
+    [activeEp, activeValues]
+  );
   const result = results[activeEp.id];
+
+  function updateParam(name: string, value: string) {
+    setParamValues((prev) => ({
+      ...prev,
+      [activeEp.id]: {
+        ...(prev[activeEp.id] ?? {}),
+        [name]: value,
+      },
+    }));
+  }
+
+  function resetParams() {
+    const defaults: Record<string, string> = {};
+    for (const p of activeEp.params) {
+      defaults[p.name] = p.defaultValue ?? '';
+    }
+    setParamValues((prev) => ({ ...prev, [activeEp.id]: defaults }));
+  }
 
   async function runRequest() {
     setLoading(true);
+    setResponseTab('live');
     const t0 = performance.now();
     try {
       const res = await fetch(reqPath);
       const ms = Math.round(performance.now() - t0);
+      const remaining = res.headers.get('X-RateLimit-Remaining');
       const text = await res.text();
       let formatted = text;
       try {
@@ -125,7 +620,7 @@ export function ApiDocsPage() {
       }
       setResults((prev) => ({
         ...prev,
-        [activeEp.id]: { status: res.status, ms, body: formatted },
+        [activeEp.id]: { status: res.status, ms, remaining, body: formatted },
       }));
     } catch (err) {
       const ms = Math.round(performance.now() - t0);
@@ -134,6 +629,7 @@ export function ApiDocsPage() {
         [activeEp.id]: {
           status: 0,
           ms,
+          remaining: null,
           body: JSON.stringify({ error: (err as Error).message }, null, 2),
         },
       }));
@@ -142,11 +638,16 @@ export function ApiDocsPage() {
     }
   }
 
-  async function copySnippet() {
+  async function copyText(text: string, which: 'code' | 'url') {
     try {
-      await navigator.clipboard.writeText(buildSnippet(lang, origin, reqPath));
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      await navigator.clipboard.writeText(text);
+      if (which === 'code') {
+        setCopiedCode(true);
+        setTimeout(() => setCopiedCode(false), 1500);
+      } else {
+        setCopiedUrl(true);
+        setTimeout(() => setCopiedUrl(false), 1500);
+      }
     } catch {
       // Clipboard unavailable
     }
@@ -156,59 +657,176 @@ export function ApiDocsPage() {
     <>
       <div className="workspace-head">
         <div>
-          <h1 className="workspace-title">API Console</h1>
+          <h1 className="workspace-title">Developer API</h1>
           <p className="workspace-sub">
-            Open read-only JSON endpoints for Discord bots, squadron trackers, and overlays. Base
-            URL: <span className="mono">{origin}</span>
+            Public read-only JSON API for Discord bots, squadron dashboards, and overlays.
           </p>
+        </div>
+        <a
+          href="/api/openapi.json"
+          target="_blank"
+          rel="noreferrer"
+          className="btn btn-sm"
+          style={{ textDecoration: 'none' }}
+        >
+          <ExternalLink size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span>OpenAPI 3.0 JSON</span>
+        </a>
+      </div>
+
+      {/* Quickstart & Conventions Strip */}
+      <div className="api-quickstart-grid" aria-label="API overview">
+        <div className="meta-cell">
+          <span className="meta-cell-label">Base URL</span>
+          <span className="meta-cell-val mono">{origin}</span>
+        </div>
+        <div className="meta-cell">
+          <span className="meta-cell-label">Authentication</span>
+          <span className="meta-cell-val">None (open read-only)</span>
+        </div>
+        <div className="meta-cell">
+          <span className="meta-cell-label">Rate Limit</span>
+          <span className="meta-cell-val mono">120 req/min · X-RateLimit-*</span>
+        </div>
+        <div className="meta-cell">
+          <span className="meta-cell-label">64-bit IDs</span>
+          <span className="meta-cell-val">Treat system_address as string</span>
         </div>
       </div>
 
       <div className="api-layout">
         <aside className="api-sidebar" aria-label="API endpoints">
-          {ENDPOINTS.map((ep) => (
-            <button
-              key={ep.id}
-              type="button"
-              className={ep.id === activeEp.id ? 'api-nav-btn active' : 'api-nav-btn'}
-              onClick={() => setSelectedId(ep.id)}
-            >
-              <span className="method-badge">{ep.method}</span>
-              <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {ep.path}
-              </span>
-            </button>
+          {GROUPS.map((group) => (
+            <div key={group} className="api-nav-group">
+              <div className="api-nav-group-label">{group}</div>
+              {ENDPOINTS.filter((e) => e.group === group).map((ep) => (
+                <button
+                  key={ep.id}
+                  type="button"
+                  className={ep.id === activeEp.id ? 'api-nav-btn active' : 'api-nav-btn'}
+                  onClick={() => {
+                    setSelectedId(ep.id);
+                    setResponseTab(results[ep.id] ? 'live' : 'schema');
+                  }}
+                >
+                  <span className="method-badge">{ep.method}</span>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{ep.title}</span>
+                </button>
+              ))}
+            </div>
           ))}
         </aside>
 
         <section className="api-workbench" aria-label="Endpoint playground">
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBlockEnd: '8px' }}>
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: '10px',
+                marginBlockEnd: '6px',
+              }}
+            >
               <span className="method-badge">{activeEp.method}</span>
-              <h2 className="mono" style={{ margin: 0, fontSize: '1.1rem', fontWeight: 500 }}>
+              <h2 className="mono" style={{ margin: 0, fontSize: '1.08rem', fontWeight: 500 }}>
                 {activeEp.path}
               </h2>
             </div>
             <p style={{ margin: 0, fontSize: '0.92rem', color: 'var(--text-2)' }}>
               {activeEp.description}
             </p>
-            {activeEp.params ? (
-              <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.82rem' }}>
-                Parameters: <span className="mono">{activeEp.params}</span>
-              </p>
-            ) : null}
           </div>
 
+          {/* Interactive Parameter Builder */}
+          {activeEp.params.length > 0 ? (
+            <div className="api-params-card">
+              <div className="api-params-head">
+                <strong style={{ fontSize: '0.84rem' }}>Parameters</strong>
+                <button
+                  type="button"
+                  className="link-btn"
+                  style={{ fontSize: '0.78rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                  onClick={resetParams}
+                >
+                  <RotateCcw size={12} aria-hidden="true" />
+                  <span>Reset defaults</span>
+                </button>
+              </div>
+              <div className="table-wrapper" style={{ border: 'none', borderRadius: 0 }}>
+                <table className="api-params-table">
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>In</th>
+                      <th>Value</th>
+                      <th>Description</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {activeEp.params.map((p) => (
+                      <tr key={p.name}>
+                        <td className="mono" style={{ fontWeight: 500, whiteSpace: 'nowrap' }}>
+                          {p.name}
+                          {p.required ? (
+                            <span style={{ color: 'var(--err)', marginInlineStart: '3px' }}>*</span>
+                          ) : null}
+                        </td>
+                        <td>
+                          <span className="sub-state-tag">{p.in}</span>
+                        </td>
+                        <td style={{ minInlineSize: '150px' }}>
+                          {p.options ? (
+                            <select
+                              className="api-param-input"
+                              aria-label={`${p.name} value`}
+                              value={activeValues[p.name] ?? ''}
+                              onChange={(e) => updateParam(p.name, e.target.value)}
+                            >
+                              {p.options.map((opt) => (
+                                <option key={opt || '__any'} value={opt}>
+                                  {opt || '(any)'}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              type="text"
+                              className="api-param-input mono"
+                              aria-label={`${p.name} value`}
+                              placeholder={p.placeholder ?? ''}
+                              value={activeValues[p.name] ?? ''}
+                              onChange={(e) => updateParam(p.name, e.target.value)}
+                            />
+                          )}
+                        </td>
+                        <td style={{ fontSize: '0.82rem', color: 'var(--text-2)' }}>
+                          <span>{p.description}</span>{' '}
+                          <span className="mono muted" style={{ fontSize: '0.74rem' }}>
+                            ({p.type})
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : null}
+
+          {/* Generated Request Bar */}
           <div className="url-bar">
-            <input
-              type="text"
-              className="field field-plain mono"
-              aria-label={`Request path for ${activeEp.path}`}
-              value={reqPath}
-              onChange={(e) =>
-                setRequestPaths((prev) => ({ ...prev, [activeEp.id]: e.target.value }))
-              }
-            />
+            <div className="api-generated-url mono" title={`${origin}${reqPath}`}>
+              {reqPath}
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void copyText(`${origin}${reqPath}`, 'url')}
+            >
+              {copiedUrl ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+              <span>{copiedUrl ? 'Copied' : 'URL'}</span>
+            </button>
             <button
               type="button"
               className="btn btn-primary"
@@ -216,10 +834,11 @@ export function ApiDocsPage() {
               onClick={() => void runRequest()}
             >
               <Play size={14} strokeWidth={1.75} aria-hidden="true" />
-              <span>{loading ? 'Running...' : 'Send'}</span>
+              <span>{loading ? 'Running...' : 'Test Request'}</span>
             </button>
           </div>
 
+          {/* Code Snippet */}
           <div className="code-shell">
             <div className="code-shell-head">
               <div style={{ display: 'inline-flex', gap: '6px' }}>
@@ -249,20 +868,45 @@ export function ApiDocsPage() {
                   padding: '4px 9px',
                   fontSize: '0.76rem',
                 }}
-                onClick={() => void copySnippet()}
+                onClick={() => void copyText(buildSnippet(lang, origin, reqPath), 'code')}
               >
-                {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-                <span>{copied ? 'Copied' : 'Copy'}</span>
+                {copiedCode ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                <span>{copiedCode ? 'Copied' : 'Copy'}</span>
               </button>
             </div>
             <pre className="code-pre">{buildSnippet(lang, origin, reqPath)}</pre>
           </div>
 
-          {result ? (
-            <div className="code-shell">
-              <div className="code-shell-head">
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-                  <span>Response</span>
+          {/* Example Schema & Live Response */}
+          <div className="code-shell">
+            <div className="code-shell-head">
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                <button
+                  type="button"
+                  className="filter-chip"
+                  style={{
+                    background:
+                      responseTab === 'schema' ? 'rgb(255 255 255 / 0.12)' : 'transparent',
+                    color: responseTab === 'schema' ? '#ffffff' : '#9ea6b5',
+                    borderColor: 'rgb(255 255 255 / 0.12)',
+                  }}
+                  onClick={() => setResponseTab('schema')}
+                >
+                  Example JSON
+                </button>
+                <button
+                  type="button"
+                  className="filter-chip"
+                  style={{
+                    background: responseTab === 'live' ? 'rgb(255 255 255 / 0.12)' : 'transparent',
+                    color: responseTab === 'live' ? '#ffffff' : '#9ea6b5',
+                    borderColor: 'rgb(255 255 255 / 0.12)',
+                  }}
+                  onClick={() => setResponseTab('live')}
+                >
+                  Live Response
+                </button>
+                {responseTab === 'live' && result ? (
                   <span
                     className={
                       result.status >= 200 && result.status < 300
@@ -272,12 +916,28 @@ export function ApiDocsPage() {
                   >
                     HTTP {result.status || 'ERR'}
                   </span>
-                </span>
-                <span className="mono">{result.ms} ms</span>
+                ) : null}
               </div>
-              <pre className="code-pre">{result.body}</pre>
+
+              {responseTab === 'live' && result ? (
+                <span className="mono" style={{ fontSize: '0.76rem' }}>
+                  {result.ms} ms
+                  {result.remaining !== null ? ` · ${result.remaining} left` : ''}
+                </span>
+              ) : (
+                <span className="mono" style={{ fontSize: '0.76rem', color: '#9ea6b5' }}>
+                  application/json
+                </span>
+              )}
             </div>
-          ) : null}
+            <pre className="code-pre">
+              {responseTab === 'schema'
+                ? activeEp.exampleResponse
+                : result
+                  ? result.body
+                  : '// Click "Test Request" above to run a live call against this endpoint.'}
+            </pre>
+          </div>
         </section>
       </div>
     </>

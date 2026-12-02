@@ -17,6 +17,9 @@ type ScaleMode = 'auto' | 'full';
 
 interface InfluenceChartProps {
   history: HistoryPoint[];
+  ticks?: string[];
+  title?: string;
+  emptyMessage?: string;
 }
 
 function formatAxisTime(ms: number, sameDay: boolean): string {
@@ -27,57 +30,62 @@ function formatAxisTime(ms: number, sameDay: boolean): string {
   return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 
-export function InfluenceChart({ history }: InfluenceChartProps) {
+export function InfluenceChart({
+  history,
+  ticks = [],
+  title = 'Influence trend',
+  emptyMessage = 'Influence trend chart will appear after at least two snapshots are recorded.',
+}: InfluenceChartProps) {
   const [rangeDays, setRangeDays] = useState<RangeDays>(30);
   const [scaleMode, setScaleMode] = useState<ScaleMode>('auto');
-  const [soloId, setSoloId] = useState<number | null>(null);
+  const [soloKey, setSoloKey] = useState<string | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const chart = useMemo(() => {
     if (history.length < 2) return null;
 
     const cutoffMs = Date.now() - rangeDays * 24 * 60 * 60 * 1000;
-    const filtered = history.filter((h) => new Date(h.recorded_at).getTime() >= cutoffMs);
-    const source = filtered.length >= 2 ? filtered : history;
+    const parsed = history.map((h) => ({
+      ...h,
+      t: new Date(h.recorded_at).getTime(),
+      key: h.faction_id !== undefined ? `f:${h.faction_id}` : `s:${h.system_address ?? ''}`,
+      label: h.name ?? h.system_name ?? 'Unknown',
+    }));
 
-    const uniqueTimes = Array.from(
-      new Set(source.map((h) => new Date(h.recorded_at).getTime()))
-    ).sort((a, b) => a - b);
+    const filtered = parsed.filter((h) => h.t >= cutoffMs);
+    const source = filtered.length >= 2 ? filtered : parsed;
 
+    const uniqueTimes = Array.from(new Set(source.map((h) => h.t))).sort((a, b) => a - b);
     if (uniqueTimes.length < 2) return null;
 
     const minT = uniqueTimes[0];
     const maxT = uniqueTimes[uniqueTimes.length - 1];
     const spanT = Math.max(maxT - minT, 1);
-    const sameDay =
-      new Date(minT).toDateString() === new Date(maxT).toDateString();
+    const sameDay = new Date(minT).toDateString() === new Date(maxT).toDateString();
 
-    // Group raw snapshots per faction sorted by time
-    const byFaction = new Map<number, { name: string; points: { t: number; inf: number }[] }>();
+    const bySeries = new Map<string, { label: string; points: { t: number; inf: number }[] }>();
     for (const h of source) {
-      const t = new Date(h.recorded_at).getTime();
       const inf = Number(h.influence) * 100;
-      const entry = byFaction.get(h.faction_id);
+      const entry = bySeries.get(h.key);
       if (entry) {
-        entry.points.push({ t, inf });
+        entry.points.push({ t: h.t, inf });
       } else {
-        byFaction.set(h.faction_id, { name: h.name, points: [{ t, inf }] });
+        bySeries.set(h.key, { label: h.label, points: [{ t: h.t, inf }] });
       }
     }
 
-    const rawSeries = Array.from(byFaction.entries()).map(([id, data], idx) => {
+    const rawSeries = Array.from(bySeries.entries()).map(([key, data], idx) => {
       const sorted = data.points.sort((a, b) => a.t - b.t);
       return {
-        id,
-        name: data.name,
+        key,
+        name: data.label,
         color: SERIES_COLORS[idx % SERIES_COLORS.length],
         points: sorted,
       };
     });
 
-    // Determine Y-axis bounds from visible series (or soloed series)
     const visibleForScale =
-      soloId !== null ? rawSeries.filter((s) => s.id === soloId) : rawSeries;
+      soloKey !== null ? rawSeries.filter((s) => s.key === soloKey) : rawSeries;
     const activeForScale = visibleForScale.length > 0 ? visibleForScale : rawSeries;
 
     let minY = 0;
@@ -115,7 +123,6 @@ export function InfluenceChart({ history }: InfluenceChartProps) {
     const toY = (val: number) =>
       padT + (1 - Math.max(0, Math.min(1, (val - minY) / ySpan))) * plotH;
 
-    // Build forward-filled step-after SVG paths so every faction extends cleanly to maxT
     const series = rawSeries.map((s) => {
       const pts = s.points;
       let d = '';
@@ -128,13 +135,11 @@ export function InfluenceChart({ history }: InfluenceChartProps) {
           d += ` H ${x.toFixed(1)} V ${y.toFixed(1)}`;
         }
       }
-      // Forward-fill last known value to the right edge (maxT)
       const last = pts[pts.length - 1];
       if (last && last.t < maxT) {
         d += ` H ${toX(maxT).toFixed(1)}`;
       }
 
-      // Helper to resolve value + delta at any timestamp via carry-forward
       const getAtTime = (targetT: number) => {
         let curIdx = -1;
         for (let i = 0; i < pts.length; i++) {
@@ -174,6 +179,11 @@ export function InfluenceChart({ history }: InfluenceChartProps) {
       return { x: toX(t), label: formatAxisTime(t, sameDay) };
     });
 
+    const tickMarkers = ticks
+      .map((iso) => new Date(iso).getTime())
+      .filter((t) => !Number.isNaN(t) && t > minT && t < maxT)
+      .map((t) => ({ t, x: toX(t) }));
+
     return {
       width,
       height,
@@ -190,13 +200,14 @@ export function InfluenceChart({ history }: InfluenceChartProps) {
       series,
       yTicks,
       xTicks,
+      tickMarkers,
     };
-  }, [history, rangeDays, scaleMode, soloId]);
+  }, [history, ticks, rangeDays, scaleMode, soloKey]);
 
   if (!chart) {
     return (
       <p className="muted" style={{ fontSize: '0.84rem', margin: 0 }}>
-        Influence trend chart will appear after at least two snapshots are recorded.
+        {emptyMessage}
       </p>
     );
   }
@@ -207,7 +218,7 @@ export function InfluenceChart({ history }: InfluenceChartProps) {
       ? chart.padL + ((activeTime - chart.minT) / chart.spanT) * chart.plotW
       : null;
 
-  function handlePointerMove(e: React.MouseEvent<SVGSVGElement>) {
+  function handlePointerMove(e: React.PointerEvent<SVGSVGElement>) {
     if (!chart) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const relX = ((e.clientX - rect.left) / rect.width) * chart.width;
@@ -230,13 +241,13 @@ export function InfluenceChart({ history }: InfluenceChartProps) {
     <div className="chart-container">
       <div className="chart-toolbar">
         <div>
-          <span className="chart-title">Influence trend</span>
+          <span className="chart-title">{title}</span>
           <span className="mono muted" style={{ fontSize: '0.76rem', marginInlineStart: '10px' }}>
             {activeTime !== null
               ? new Date(activeTime).toLocaleString()
-              : soloId !== null
-                ? 'Click faction again to show all'
-                : 'Click a faction below to isolate'}
+              : soloKey !== null
+                ? 'Click item again to show all'
+                : 'Click below to isolate · scrub chart to inspect'}
           </span>
         </div>
 
@@ -279,10 +290,12 @@ export function InfluenceChart({ history }: InfluenceChartProps) {
       <svg
         viewBox={`0 0 ${chart.width} ${chart.height}`}
         className="chart-svg-wide"
+        style={{ touchAction: 'pan-y' }}
         role="img"
-        aria-label="Faction influence trend chart"
-        onMouseMove={handlePointerMove}
-        onMouseLeave={() => setHoverIdx(null)}
+        aria-label={title}
+        onPointerMove={handlePointerMove}
+        onPointerDown={handlePointerMove}
+        onPointerLeave={() => setHoverIdx(null)}
       >
         {chart.yTicks.map((tick, idx) => (
           <g key={idx}>
@@ -308,6 +321,20 @@ export function InfluenceChart({ history }: InfluenceChartProps) {
           </g>
         ))}
 
+        {chart.tickMarkers.map((tm) => (
+          <line
+            key={tm.t}
+            x1={tm.x}
+            y1={chart.padT}
+            x2={tm.x}
+            y2={chart.height - chart.padB}
+            stroke="var(--accent)"
+            strokeOpacity="0.22"
+            strokeDasharray="2 4"
+            strokeWidth="1"
+          />
+        ))}
+
         {activeX !== null ? (
           <line
             x1={activeX}
@@ -322,15 +349,15 @@ export function InfluenceChart({ history }: InfluenceChartProps) {
         ) : null}
 
         {chart.series.map((s) => {
-          const dimmed = soloId !== null && soloId !== s.id;
+          const dimmed = soloKey !== null && soloKey !== s.key;
           const activePt = activeTime !== null ? s.getAtTime(activeTime) : null;
           return (
-            <g key={s.id} opacity={dimmed ? 0.14 : 1}>
+            <g key={s.key} opacity={dimmed ? 0.14 : 1}>
               <path
                 d={s.pathD}
                 fill="none"
                 stroke={s.color}
-                strokeWidth={soloId === s.id ? 2.6 : 2}
+                strokeWidth={soloKey === s.key ? 2.6 : 2}
                 strokeLinejoin="round"
                 strokeLinecap="round"
               />
@@ -365,23 +392,21 @@ export function InfluenceChart({ history }: InfluenceChartProps) {
 
       <div className="chart-legend-interactive">
         {chart.series.map((s) => {
-          const isSolo = soloId === s.id;
-          const dimmed = soloId !== null && !isSolo;
+          const isSolo = soloKey === s.key;
+          const dimmed = soloKey !== null && !isSolo;
           const snap = activeTime !== null ? s.getAtTime(activeTime) : null;
           const val = snap ? snap.inf : s.latestInf;
           const delta = snap ? snap.delta : s.totalDelta;
           const deltaStr =
-            Math.abs(delta) >= 0.05
-              ? `${delta > 0 ? '+' : ''}${delta.toFixed(1)}%`
-              : '0.0%';
+            Math.abs(delta) >= 0.05 ? `${delta > 0 ? '+' : ''}${delta.toFixed(1)}%` : '0.0%';
 
           return (
             <button
-              key={s.id}
+              key={s.key}
               type="button"
               className={isSolo ? 'legend-pill active' : 'legend-pill'}
               style={{ opacity: dimmed ? 0.4 : 1 }}
-              onClick={() => setSoloId((prev) => (prev === s.id ? null : s.id))}
+              onClick={() => setSoloKey((prev) => (prev === s.key ? null : s.key))}
             >
               <span className="legend-dot" style={{ background: s.color }} aria-hidden="true" />
               <span>{s.name}</span>
@@ -393,11 +418,7 @@ export function InfluenceChart({ history }: InfluenceChartProps) {
                 style={{
                   fontSize: '0.74rem',
                   color:
-                    delta > 0.05
-                      ? 'var(--ok)'
-                      : delta < -0.05
-                        ? 'var(--err)'
-                        : 'var(--text-3)',
+                    delta > 0.05 ? 'var(--ok)' : delta < -0.05 ? 'var(--err)' : 'var(--text-3)',
                 }}
               >
                 {deltaStr}

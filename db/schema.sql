@@ -8,9 +8,11 @@ CREATE TABLE IF NOT EXISTS factions (
   government VARCHAR(32) DEFAULT NULL,
   is_player_faction TINYINT(1) DEFAULT NULL,
   home_system_address BIGINT UNSIGNED DEFAULT NULL,
+  system_count INT UNSIGNED NOT NULL DEFAULT 0,
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
-  UNIQUE KEY uq_factions_name (name)
+  UNIQUE KEY uq_factions_name (name),
+  KEY idx_factions_sys_count (system_count)
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS systems (
@@ -48,6 +50,7 @@ CREATE TABLE IF NOT EXISTS faction_presence (
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (system_address, faction_id),
   KEY idx_presence_faction (faction_id),
+  KEY idx_presence_state_sys (state, system_address),
   CONSTRAINT fk_presence_system
     FOREIGN KEY (system_address) REFERENCES systems (system_address)
     ON DELETE CASCADE,
@@ -83,6 +86,8 @@ CREATE TABLE IF NOT EXISTS conflicts (
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (system_address, faction1_id, faction2_id),
   KEY idx_conflicts_status (status),
+  KEY idx_conflicts_updated (updated_at),
+  KEY idx_conflicts_type_updated (war_type, updated_at),
   KEY idx_conflicts_f1 (faction1_id),
   KEY idx_conflicts_f2 (faction2_id),
   CONSTRAINT fk_conflicts_system
@@ -96,4 +101,25 @@ CREATE TABLE IF NOT EXISTS ticks (
   detected_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
   UNIQUE KEY uq_ticks_time (tick_time)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS stations (
+  market_id BIGINT UNSIGNED NOT NULL,
+  system_address BIGINT UNSIGNED NOT NULL,
+  name VARCHAR(128) NOT NULL,
+  station_type VARCHAR(48) DEFAULT NULL,
+  controlling_faction_id INT UNSIGNED DEFAULT NULL,
+  economy VARCHAR(32) DEFAULT NULL,
+  max_pad_size VARCHAR(8) DEFAULT NULL,
+  distance_ls DOUBLE DEFAULT NULL,
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (market_id),
+  KEY idx_stations_system (system_address),
+  KEY idx_stations_faction (controlling_faction_id),
+  CONSTRAINT fk_stations_system
+    FOREIGN KEY (system_address) REFERENCES systems (system_address)
+    ON DELETE CASCADE,
+  CONSTRAINT fk_stations_faction
+    FOREIGN KEY (controlling_faction_id) REFERENCES factions (id)
+    ON DELETE SET NULL
 ) ENGINE=InnoDB;

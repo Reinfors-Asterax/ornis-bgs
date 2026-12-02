@@ -2359,3 +2359,210 @@ tbody tr:last-child td {
   padding-block-start: 12px;
   border-block-start: 1px solid var(--border);
 }
+
+/* Keyboard-highlighted command palette item */
+.cmd-item.active {
+  background: var(--surface-2);
+  border-color: var(--border);
+}
+
+/* BGS threshold alerts row inside entity banner */
+.bgs-alerts-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block-start: 14px;
+  padding-block-start: 12px;
+  border-block-start: 1px solid rgb(255 255 255 / 0.1);
+}
+
+/* Sortable table header button */
+.sort-th-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: inherit;
+  cursor: pointer;
+}
+
+.sort-th-btn:hover {
+  color: var(--text);
+}
+
+/* Tick history popover */
+.tick-trigger {
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+
+.tick-trigger:hover {
+  background: var(--surface-2);
+  border-color: var(--border);
+}
+
+.tick-popover {
+  position: absolute;
+  inset-inline-end: 0;
+  inset-block-start: calc(100% + 6px);
+  z-index: 30;
+  min-inline-size: 240px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.22);
+}
+
+.tick-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-block-end: 8px;
+  font-size: 0.82rem;
+}
+
+.tick-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 5px;
+}
+
+.tick-list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.76rem;
+}
+
+/* Live Watchlist Dashboard cards */
+.watchlist-dashboard-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-block-start: 12px;
+}
+
+.watch-card {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.watch-card:hover {
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+
+.watch-card-top,
+.watch-card-mid {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* Developer API Docs enhancements */
+.api-quickstart-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+  margin-block-end: 20px;
+}
+
+.api-nav-group {
+  display: grid;
+  gap: 3px;
+  margin-block-end: 10px;
+}
+
+.api-nav-group-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-3);
+  padding: 4px 10px;
+}
+
+.api-params-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.api-params-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-block-end: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.api-params-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+}
+
+.api-params-table th,
+.api-params-table td {
+  padding: 9px 12px;
+  text-align: left;
+  border-block-end: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.api-params-table tr:last-child td {
+  border-block-end: none;
+}
+
+.api-params-table th {
+  font-size: 0.74rem;
+  color: var(--text-3);
+  font-weight: 500;
+}
+
+.api-param-input {
+  width: 100%;
+  padding: 6px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.82rem;
+}
+
+.api-generated-url {
+  flex: 1;
+  min-inline-size: 0;
+  padding: 8px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 0.84rem;
+  overflow-x: auto;
+  white-space: nowrap;
+}

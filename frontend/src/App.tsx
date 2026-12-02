@@ -24,13 +24,13 @@ const ApiDocsPage = lazy(() =>
 type View = 'landing' | 'explorer' | 'api';
 type ThemeMode = 'light dark' | 'dark' | 'light';
 
-function parseHash(): { view: View; systemAddress: number | null; factionId: number | null } {
+function parseHash(): { view: View; systemAddress: string | null; factionId: number | null } {
   const hash = window.location.hash.replace(/^#/, '');
   if (hash === 'explorer') return { view: 'explorer', systemAddress: null, factionId: null };
   if (hash === 'api') return { view: 'api', systemAddress: null, factionId: null };
   const sysMatch = hash.match(/^system\/(\d+)$/);
   if (sysMatch) {
-    return { view: 'explorer', systemAddress: Number(sysMatch[1]), factionId: null };
+    return { view: 'explorer', systemAddress: sysMatch[1], factionId: null };
   }
   const facMatch = hash.match(/^faction\/(\d+)$/);
   if (facMatch) {
@@ -56,7 +56,7 @@ export function App() {
   const [stats, setStats] = useState<BgsStats | null>(null);
   const [recentSystems, setRecentSystems] = useState<SystemSummary[]>([]);
   const [online, setOnline] = useState(true);
-  const [inspectAddress, setInspectAddress] = useState<number | null>(initialRoute.systemAddress);
+  const [inspectAddress, setInspectAddress] = useState<string | null>(initialRoute.systemAddress);
   const [inspectFactionId, setInspectFactionId] = useState<number | null>(initialRoute.factionId);
   const [cmdOpen, setCmdOpen] = useState(false);
 
@@ -162,23 +162,19 @@ export function App() {
     };
   }, []);
 
-  const handleInspectSystem = useCallback(
-    (address: number) => {
-      setInspectFactionId(null);
-      setInspectAddress(address);
-      navigate('explorer');
-    },
-    [navigate]
-  );
+  const handleInspectSystem = useCallback((address: string) => {
+    setInspectFactionId(null);
+    setInspectAddress(address);
+    setView('explorer');
+    window.location.hash = `system/${address}`;
+  }, []);
 
-  const handleInspectFaction = useCallback(
-    (id: number) => {
-      setInspectAddress(null);
-      setInspectFactionId(id);
-      navigate('explorer');
-    },
-    [navigate]
-  );
+  const handleInspectFaction = useCallback((id: number) => {
+    setInspectAddress(null);
+    setInspectFactionId(id);
+    setView('explorer');
+    window.location.hash = `faction/${id}`;
+  }, []);
 
   const clearInitial = useCallback(() => {
     setInspectAddress(null);

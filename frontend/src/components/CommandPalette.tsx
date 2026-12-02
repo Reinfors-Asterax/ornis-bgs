@@ -1,13 +1,17 @@
-import { useDeferredValue, useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Compass, Radar, Search, X } from 'lucide-react';
 import type { FactionSummary, SystemSummary } from '../types';
 
 interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
-  onSelectSystem: (address: number) => void;
+  onSelectSystem: (address: string) => void;
   onSelectFaction: (id: number) => void;
 }
+
+type PaletteEntry =
+  | { kind: 'system'; item: SystemSummary }
+  | { kind: 'faction'; item: FactionSummary };
 
 export function CommandPalette({
   open,
@@ -18,10 +22,16 @@ export function CommandPalette({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
-  const deferredQuery = useDeferredValue(query);
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [systems, setSystems] = useState<SystemSummary[]>([]);
   const [factions, setFactions] = useState<FactionSummary[]>([]);
   const [loading, setLoading] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
+
+  useEffect(() => {
+    const id = window.setTimeout(() => setDebouncedQuery(query.trim()), 200);
+    return () => window.clearTimeout(id);
+  }, [query]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -58,16 +68,15 @@ export function CommandPalette({
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
-    const q = deferredQuery.trim();
 
     async function runSearch() {
       setLoading(true);
       try {
         const [sysRes, facRes] = await Promise.all([
-          fetch(`/api/systems?q=${encodeURIComponent(q)}&limit=6`, {
+          fetch(`/api/systems?q=${encodeURIComponent(debouncedQuery)}&limit=6`, {
             signal: controller.signal,
           }),
-          fetch(`/api/factions?q=${encodeURIComponent(q)}&limit=6`, {
+          fetch(`/api/factions?q=${encodeURIComponent(debouncedQuery)}&limit=6`, {
             signal: controller.signal,
           }),
         ]);
@@ -78,6 +87,7 @@ export function CommandPalette({
         ]);
         setSystems(sysJson.data);
         setFactions(facJson.data);
+        setActiveIndex(0);
       } catch (err) {
         if ((err as Error).name !== 'AbortError') {
           setSystems([]);
@@ -90,7 +100,39 @@ export function CommandPalette({
 
     void runSearch();
     return () => controller.abort();
-  }, [open, deferredQuery]);
+  }, [open, debouncedQuery]);
+
+  const flatEntries = useMemo<PaletteEntry[]>(
+    () => [
+      ...systems.map((item) => ({ kind: 'system' as const, item })),
+      ...factions.map((item) => ({ kind: 'faction' as const, item })),
+    ],
+    [systems, factions]
+  );
+
+  function selectEntry(entry: PaletteEntry) {
+    if (entry.kind === 'system') {
+      onSelectSystem(entry.item.system_address);
+    } else {
+      onSelectFaction(entry.item.id);
+    }
+    onClose();
+  }
+
+  function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (flatEntries.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % flatEntries.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev - 1 + flatEntries.length) % flatEntries.length);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const target = flatEntries[activeIndex];
+      if (target) selectEntry(target);
+    }
+  }
 
   return (
     <dialog
@@ -112,6 +154,7 @@ export function CommandPalette({
           placeholder="Search star systems or minor factions..."
           value={query}
           onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={handleKeyDown}
         />
         <button
           type="button"
@@ -127,22 +170,20 @@ export function CommandPalette({
       <div className="cmd-body">
         {loading ? <p className="muted cmd-empty">Searching...</p> : null}
 
-        {!loading && systems.length === 0 && factions.length === 0 ? (
+        {!loading && flatEntries.length === 0 ? (
           <p className="muted cmd-empty">No matching systems or factions.</p>
         ) : null}
 
         {systems.length > 0 ? (
           <div className="cmd-group">
             <div className="cmd-group-label">Star systems</div>
-            {systems.map((sys) => (
+            {systems.map((sys, idx) => (
               <button
                 key={sys.system_address}
                 type="button"
-                className="cmd-item"
-                onClick={() => {
-                  onSelectSystem(sys.system_address);
-                  onClose();
-                }}
+                className={activeIndex === idx ? 'cmd-item active' : 'cmd-item'}
+                onMouseEnter={() => setActiveIndex(idx)}
+                onClick={() => selectEntry({ kind: 'system', item: sys })}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
                   <Compass size={15} strokeWidth={1.75} className="muted" aria-hidden="true" />
@@ -159,25 +200,26 @@ export function CommandPalette({
         {factions.length > 0 ? (
           <div className="cmd-group">
             <div className="cmd-group-label">Minor factions</div>
-            {factions.map((fac) => (
-              <button
-                key={fac.id}
-                type="button"
-                className="cmd-item"
-                onClick={() => {
-                  onSelectFaction(fac.id);
-                  onClose();
-                }}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-                  <Radar size={15} strokeWidth={1.75} className="muted" aria-hidden="true" />
-                  <span>{fac.name}</span>
-                </span>
-                <span className="muted mono" style={{ fontSize: '0.78rem' }}>
-                  {fac.system_count} systems
-                </span>
-              </button>
-            ))}
+            {factions.map((fac, idx) => {
+              const flatIdx = systems.length + idx;
+              return (
+                <button
+                  key={fac.id}
+                  type="button"
+                  className={activeIndex === flatIdx ? 'cmd-item active' : 'cmd-item'}
+                  onMouseEnter={() => setActiveIndex(flatIdx)}
+                  onClick={() => selectEntry({ kind: 'faction', item: fac })}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                    <Radar size={15} strokeWidth={1.75} className="muted" aria-hidden="true" />
+                    <span>{fac.name}</span>
+                  </span>
+                  <span className="muted mono" style={{ fontSize: '0.78rem' }}>
+                    {fac.system_count} systems
+                  </span>
+                </button>
+              );
+            })}
           </div>
         ) : null}
       </div>

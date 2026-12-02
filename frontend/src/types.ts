@@ -6,7 +6,7 @@ export interface BgsStats {
 }
 
 export interface SystemSummary {
-  system_address: number;
+  system_address: string;
   name: string;
   x?: number;
   y?: number;
@@ -22,11 +22,13 @@ export interface SystemSummary {
 }
 
 export interface NearbySystem {
-  system_address: number;
+  system_address: string;
   name: string;
   population: number;
   allegiance: string | null;
   controlling_faction: string | null;
+  faction_count: number;
+  controller_present: number;
   distance_ly: number;
   updated_at: string;
 }
@@ -42,6 +44,7 @@ export interface FactionPresence {
   allegiance: string | null;
   government: string | null;
   influence: number;
+  influence_delta?: number | null;
   state: string;
   happiness: string | null;
   active_states?: FactionStateTag[] | string | null;
@@ -51,7 +54,7 @@ export interface FactionPresence {
 }
 
 export interface Conflict {
-  system_address?: number;
+  system_address?: string;
   system_name?: string;
   war_type: string;
   status: string;
@@ -64,9 +67,22 @@ export interface Conflict {
   updated_at?: string;
 }
 
-export interface HistoryPoint {
-  faction_id: number;
+export interface StationInfo {
+  market_id: string;
   name: string;
+  station_type: string | null;
+  controlling_faction: string | null;
+  economy: string | null;
+  max_pad_size: string | null;
+  distance_ls: number | null;
+  updated_at: string;
+}
+
+export interface HistoryPoint {
+  faction_id?: number;
+  system_address?: string;
+  name?: string;
+  system_name?: string;
   influence: number;
   state: string;
   recorded_at: string;
@@ -76,7 +92,9 @@ export interface SystemDetail {
   system: SystemSummary;
   factions: FactionPresence[];
   conflicts: Conflict[];
+  stations?: StationInfo[];
   history: HistoryPoint[];
+  ticks?: string[];
 }
 
 export interface FactionSummary {
@@ -89,11 +107,12 @@ export interface FactionSummary {
 }
 
 export interface FactionSystemPresence {
-  system_address: number;
+  system_address: string;
   system_name: string;
   population: number;
   allegiance?: string | null;
   influence: number;
+  influence_delta?: number | null;
   state: string;
   happiness: string | null;
   active_states?: FactionStateTag[] | string | null;
@@ -119,11 +138,48 @@ export interface FactionDetail {
     allegiance: string | null;
     government: string | null;
     is_player_faction: number | null;
-    home_system_address: number | null;
+    home_system_address: string | null;
     home_system_name: string | null;
     updated_at: string;
   };
   summary: FactionSummaryMetrics;
   systems: FactionSystemPresence[];
   conflicts: Conflict[];
+}
+
+export interface TickRecord {
+  id: number;
+  tick_time: string;
+  detected_at: string;
+}
+
+export interface WatchlistSystemTelemetry {
+  system_address: string;
+  name: string;
+  allegiance: string | null;
+  population: number;
+  controlling_faction: string | null;
+  controlling_influence: number | null;
+  controlling_state: string | null;
+  conflict_count: number;
+  faction_count: number;
+  updated_at: string;
+}
+
+export interface WatchlistFactionTelemetry {
+  id: number;
+  name: string;
+  allegiance: string | null;
+  government: string | null;
+  system_count: number;
+  controlled_systems: number;
+  avg_influence: number;
+  conflict_count: number;
+  updated_at: string;
+}
+
+export interface WatchlistTelemetry {
+  latestTick: string | null;
+  systems: WatchlistSystemTelemetry[];
+  factions: WatchlistFactionTelemetry[];
 }

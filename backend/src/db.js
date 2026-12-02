@@ -9,6 +9,7 @@ dotenv.config({ path: path.resolve(__dirname, '../.env') });
 dotenv.config();
 
 const useSsl = process.env.DB_SSL === 'true';
+const isServerless = process.env.VERCEL === '1';
 
 export const pool = mysql.createPool({
   host: process.env.DB_HOST ?? '127.0.0.1',
@@ -18,11 +19,14 @@ export const pool = mysql.createPool({
   database: process.env.DB_NAME ?? 'ornis_bgs',
   ssl: useSsl ? { rejectUnauthorized: true } : undefined,
   waitForConnections: true,
-  connectionLimit: 10,
+  connectionLimit: Number(process.env.DB_POOL_LIMIT ?? (isServerless ? 3 : 10)),
   queueLimit: 0,
   connectTimeout: 10000,
+  idleTimeout: 30000,
   enableKeepAlive: true,
   keepAliveInitialDelay: 30000,
+  supportBigNumbers: true,
+  bigNumberStrings: true,
   timezone: 'Z',
 });
 
@@ -45,26 +49,60 @@ export async function initDatabase() {
   await pool.query(
     'ALTER TABLE factions ADD COLUMN IF NOT EXISTS home_system_address BIGINT UNSIGNED DEFAULT NULL'
   );
+  await pool.query(
+    'ALTER TABLE factions ADD COLUMN IF NOT EXISTS system_count INT UNSIGNED NOT NULL DEFAULT 0'
+  );
+  await pool.query('CREATE INDEX IF NOT EXISTS idx_factions_sys_count ON factions (system_count)');
   await pool.query('CREATE INDEX IF NOT EXISTS idx_systems_coords ON systems (x, y, z)');
   await pool.query(
     'CREATE INDEX IF NOT EXISTS idx_systems_allegiance_updated ON systems (allegiance, updated_at)'
   );
+  await pool.query(
+    'CREATE INDEX IF NOT EXISTS idx_presence_state_sys ON faction_presence (state, system_address)'
+  );
+  await pool.query('CREATE INDEX IF NOT EXISTS idx_conflicts_updated ON conflicts (updated_at)');
+  await pool.query(
+    'CREATE INDEX IF NOT EXISTS idx_conflicts_type_updated ON conflicts (war_type, updated_at)'
+  );
   await pool.query('CREATE INDEX IF NOT EXISTS idx_conflicts_f1 ON conflicts (faction1_id)');
   await pool.query('CREATE INDEX IF NOT EXISTS idx_conflicts_f2 ON conflicts (faction2_id)');
+
+  const [countCheck] = await pool.query(
+    'SELECT COUNT(*) AS nz FROM factions WHERE system_count > 0 LIMIT 1'
+  );
+  if (Number(countCheck[0]?.nz ?? 0) === 0) {
+    await pool.query(
+      `UPDATE factions f
+       LEFT JOIN (
+         SELECT faction_id, COUNT(*) AS cnt FROM faction_presence GROUP BY faction_id
+       ) p ON p.faction_id = f.id
+       SET f.system_count = COALESCE(p.cnt, 0)`
+    );
+  }
+
   console.log('[DB] Schema & indexes verified');
 }
 
 export function startHistoryRetentionJob() {
   const days = Math.max(7, Number(process.env.HISTORY_RETENTION_DAYS ?? 90) || 90);
+  const batchSize = 10000;
+  const maxBatches = 50;
 
   async function prune() {
+    let totalPruned = 0;
     try {
-      const [result] = await pool.query(
-        'DELETE FROM faction_history WHERE recorded_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) LIMIT 50000',
-        [days]
-      );
-      if (result.affectedRows > 0) {
-        console.log(`[DB] Pruned ${result.affectedRows} faction_history rows older than ${days}d`);
+      for (let i = 0; i < maxBatches; i++) {
+        const [result] = await pool.query(
+          'DELETE FROM faction_history WHERE recorded_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) LIMIT ?',
+          [days, batchSize]
+        );
+        const affected = Number(result.affectedRows ?? 0);
+        totalPruned += affected;
+        if (affected < batchSize) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      if (totalPruned > 0) {
+        console.log(`[DB] Pruned ${totalPruned} faction_history rows older than ${days}d`);
       }
     } catch (err) {
       console.error('[DB] History retention error:', err.message);
