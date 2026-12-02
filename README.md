@@ -207,3 +207,7 @@ node backend/src/optimize-db.js --compress
 | `npm run start:eddn` | Start the standalone EDDN ingestion worker |
 | `npm run seed:spansh` | Seed systems, factions, and markets from Spansh |
 | `npm run db:optimize` | Prune stale data and optimize MariaDB tables |
+
+## License
+
+Licensed under the GNU Affero General Public License v3.0. See [LICENSE](./LICENSE) for details.
