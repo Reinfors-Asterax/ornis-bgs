@@ -263,7 +263,7 @@ export function AuthModal({
                   className="asterlyth-widget"
                   data-sitekey={config.asterlythSiteKey}
                   data-baseurl={config.asterlythBaseUrl}
-                  data-mode="managed"
+                  data-mode="interactive"
                   data-theme="auto"
                   data-lang="auto"
                 />
