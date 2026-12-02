@@ -123,7 +123,11 @@ router.post('/api/edmc/sync', async (req, res) => {
 
   try {
     const [tokenRows] = await pool.query(
-      'SELECT user_id FROM user_edmc_tokens WHERE token_hash = ? LIMIT 1',
+      `SELECT t.user_id, u.username
+       FROM user_edmc_tokens t
+       INNER JOIN users u ON u.id = t.user_id
+       WHERE t.token_hash = ?
+       LIMIT 1`,
       [tokenHash]
     );
     if (tokenRows.length === 0) {
@@ -131,6 +135,9 @@ router.post('/api/edmc/sync', async (req, res) => {
       return;
     }
     const userId = Number(tokenRows[0].user_id);
+    const commanderName =
+      (typeof req.body?.cmdr === 'string' && req.body.cmdr.trim()) ||
+      String(tokenRows[0].username || '').trim();
 
     await pool.query('UPDATE user_edmc_tokens SET last_used_at = UTC_TIMESTAMP(3) WHERE user_id = ?', [
       userId,
@@ -443,6 +450,7 @@ router.post('/api/edmc/sync', async (req, res) => {
         {
           callsign,
           display_name: displayName,
+          commander: commanderName,
           system_name: currentSystemName || 'Unknown',
           docking_access: dockingAccess,
           jump_destination: kind === 'cancelled' ? cancelledDest : jumpDestination || 'Unknown',

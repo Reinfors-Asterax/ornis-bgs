@@ -150,12 +150,13 @@ export function buildCarrierStatusEmbed(carrier, origin) {
   if (carrier.public_note) {
     fields.push({ name: 'Note', value: carrier.public_note, inline: false });
   }
+  const footerText = carrier.commander ? `CMDR ${carrier.commander}` : 'Ornis Fleet Carrier';
   const embed = {
     title: `Fleet Carrier Status — ${titleParts.join(' · ')}`,
     url: `${origin}/api/carriers/${encodeURIComponent(carrier.callsign)}`,
     color: 0xe68a2e,
     fields,
-    footer: { text: 'Ornis Elite Dangerous BGS' },
+    footer: { text: footerText },
     timestamp: new Date().toISOString(),
   };
   if (isValidCarrierImageUrl(carrier.image_url)) {
@@ -168,6 +169,7 @@ export function buildCarrierJumpEmbed(carrier, origin, kind = 'scheduled') {
   const titleParts = [carrier.callsign];
   if (carrier.display_name) titleParts.push(carrier.display_name);
   const label = titleParts.join(' · ');
+  const footerText = carrier.commander ? `CMDR ${carrier.commander}` : 'Ornis Fleet Carrier';
   const imageField = isValidCarrierImageUrl(carrier.image_url)
     ? { image: { url: carrier.image_url.trim() } }
     : {};
@@ -200,7 +202,7 @@ export function buildCarrierJumpEmbed(carrier, origin, kind = 'scheduled') {
       color: 0x22c55e,
       fields,
       ...imageField,
-      footer: { text: 'Ornis Elite Dangerous BGS' },
+      footer: { text: footerText },
       timestamp: new Date().toISOString(),
     };
   }
@@ -225,7 +227,7 @@ export function buildCarrierJumpEmbed(carrier, origin, kind = 'scheduled') {
       color: 0xd9534f,
       fields,
       ...imageField,
-      footer: { text: 'Ornis Elite Dangerous BGS' },
+      footer: { text: footerText },
       timestamp: new Date().toISOString(),
     };
   }
@@ -279,7 +281,7 @@ export function buildCarrierJumpEmbed(carrier, origin, kind = 'scheduled') {
     color: 0x3b82f6,
     fields,
     ...imageField,
-    footer: { text: 'Ornis Elite Dangerous BGS' },
+    footer: { text: footerText },
     timestamp: new Date().toISOString(),
   };
 }
@@ -331,9 +333,10 @@ export async function confirmCarrierArrivalFromEddn(marketId, systemName) {
     const [rows] = await pool.query(
       `SELECT cs.market_id, cs.display_name, cs.docking_access, cs.jump_destination, cs.jump_eta,
               cs.public_note, cs.discord_webhook_url, cs.discord_notify_jumps, cs.discord_alerts,
-              cs.carrier_image_url,
+              cs.carrier_image_url, u.username AS commander,
               COALESCE(st.name, cc.callsign) AS callsign
        FROM carrier_settings cs
+       LEFT JOIN users u ON u.id = cs.user_id
        LEFT JOIN stations st ON st.market_id = cs.market_id
        LEFT JOIN carrier_claims cc ON cc.market_id = cs.market_id
        WHERE cs.market_id = ?
@@ -360,6 +363,7 @@ export async function confirmCarrierArrivalFromEddn(marketId, systemName) {
         {
           callsign: row.callsign || `FC-${String(marketId).slice(-6)}`,
           display_name: row.display_name || '',
+          commander: row.commander || '',
           system_name: String(systemName).trim(),
           docking_access: row.docking_access || 'all',
           public_note: row.public_note || '',
@@ -392,9 +396,10 @@ export async function processDueCarrierArrivals(origin = getPublicOrigin()) {
     const [rows] = await pool.query(
       `SELECT cs.market_id, cs.display_name, cs.docking_access, cs.jump_destination, cs.jump_eta,
               cs.public_note, cs.discord_webhook_url, cs.discord_notify_jumps, cs.discord_alerts,
-              cs.carrier_image_url,
+              cs.carrier_image_url, u.username AS commander,
               COALESCE(st.name, cc.callsign) AS callsign
        FROM carrier_settings cs
+       LEFT JOIN users u ON u.id = cs.user_id
        LEFT JOIN stations st ON st.market_id = cs.market_id
        LEFT JOIN carrier_claims cc ON cc.market_id = cs.market_id
        WHERE cs.jump_destination <> '' AND cs.jump_eta <> ''`
@@ -435,6 +440,7 @@ export async function processDueCarrierArrivals(origin = getPublicOrigin()) {
           {
             callsign: row.callsign || `FC-${String(row.market_id).slice(-6)}`,
             display_name: row.display_name || '',
+            commander: row.commander || '',
             system_name: sysRows[0]?.name || row.jump_destination,
             docking_access: row.docking_access || 'all',
             public_note: row.public_note || '',

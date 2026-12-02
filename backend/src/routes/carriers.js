@@ -768,6 +768,7 @@ router.post('/api/carriers/:marketId/discord', requireAuth, async (req, res) => 
     const carrierInfo = {
       callsign: row.station_name || row.callsign,
       display_name: row.display_name || '',
+      commander: req.user.username || '',
       system_name: row.system_name || 'Unknown',
       docking_access: row.docking_access || 'all',
       tariff_pct: Number(row.tariff_pct ?? 0),
