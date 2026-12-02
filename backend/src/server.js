@@ -1746,7 +1746,8 @@ app.get('/api/carriers/:id', async (req, res) => {
     }
 
     const c = carrierRows[0];
-    const [marketRows, promoRows] = await Promise.all([
+    await ensureCarrierSettingsTable();
+    const [marketRows, promoRows, settingsRows] = await Promise.all([
       pool.query(
         `SELECT sm.commodity_id, c.symbol, c.name, sm.buy_price, sm.sell_price, sm.stock, sm.demand, sm.updated_at
          FROM station_markets sm
@@ -1766,7 +1767,31 @@ app.get('/api/carriers/:id', async (req, res) => {
          ORDER BY cp.created_at DESC`,
         [c.market_id]
       ),
+      pool.query(
+        `SELECT display_name, docking_access, notorious_allowed, tariff_pct, services,
+                squadron_tag, jump_destination, jump_eta, public_note, is_public, updated_at
+         FROM carrier_settings
+         WHERE market_id = ? AND is_public = 1
+         LIMIT 1`,
+        [c.market_id]
+      ),
     ]);
+
+    const sRow = settingsRows[0][0] ?? null;
+    const publicSettings = sRow
+      ? {
+          display_name: sRow.display_name || '',
+          docking_access: sRow.docking_access || 'all',
+          notorious_allowed: Boolean(Number(sRow.notorious_allowed ?? 1)),
+          tariff_pct: Number(sRow.tariff_pct ?? 0),
+          services: parseJsonArray(sRow.services),
+          squadron_tag: sRow.squadron_tag || '',
+          jump_destination: sRow.jump_destination || '',
+          jump_eta: sRow.jump_eta || '',
+          public_note: sRow.public_note || '',
+          updated_at: sRow.updated_at,
+        }
+      : null;
 
     setPublicCache(res, 10, 15);
     res.json({
@@ -1784,6 +1809,7 @@ app.get('/api/carriers/:id', async (req, res) => {
         verified: Boolean(Number(c.verified ?? 0)),
         updated_at: c.updated_at,
       },
+      settings: publicSettings,
       market: marketRows[0].map((m) => ({
         commodity_id: Number(m.commodity_id),
         symbol: m.symbol,
@@ -1932,6 +1958,275 @@ app.post('/api/carriers/verify', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('[API] /api/carriers/verify error:', err.message);
     res.status(500).json({ error: 'Verification check failed' });
+  }
+});
+
+let carrierSettingsReady = false;
+async function ensureCarrierSettingsTable() {
+  if (carrierSettingsReady) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS carrier_settings (
+      market_id BIGINT UNSIGNED NOT NULL,
+      user_id INT UNSIGNED NOT NULL,
+      display_name VARCHAR(96) DEFAULT '',
+      docking_access VARCHAR(24) NOT NULL DEFAULT 'all',
+      notorious_allowed TINYINT(1) NOT NULL DEFAULT 1,
+      tariff_pct TINYINT UNSIGNED NOT NULL DEFAULT 0,
+      services JSON DEFAULT NULL,
+      squadron_tag VARCHAR(16) DEFAULT '',
+      jump_destination VARCHAR(128) DEFAULT '',
+      jump_eta VARCHAR(64) DEFAULT '',
+      public_note VARCHAR(280) DEFAULT '',
+      is_public TINYINT(1) NOT NULL DEFAULT 1,
+      updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+      PRIMARY KEY (market_id),
+      KEY idx_carrier_settings_user (user_id),
+      CONSTRAINT fk_carrier_settings_station
+        FOREIGN KEY (market_id) REFERENCES stations (market_id)
+        ON DELETE CASCADE,
+      CONSTRAINT fk_carrier_settings_user
+        FOREIGN KEY (user_id) REFERENCES users (id)
+        ON DELETE CASCADE
+    ) ENGINE=InnoDB
+  `);
+  carrierSettingsReady = true;
+}
+
+function parseJsonArray(val) {
+  if (Array.isArray(val)) return val.filter((v) => typeof v === 'string');
+  if (typeof val === 'string' && val.trim()) {
+    try {
+      const parsed = JSON.parse(val);
+      return Array.isArray(parsed) ? parsed.filter((v) => typeof v === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+const ALLOWED_DOCKING_ACCESS = new Set(['all', 'squadronfriends', 'squadron', 'friends', 'none']);
+const ALLOWED_CARRIER_SERVICES = new Set([
+  'refuel',
+  'repair',
+  'rearm',
+  'shipyard',
+  'outfitting',
+  'universal_cartographics',
+  'vista_genomics',
+  'pioneer_supplies',
+  'redemption',
+  'bartender',
+  'black_market',
+]);
+
+app.get('/api/dashboard', requireAuth, async (req, res) => {
+  try {
+    await ensureCarrierSettingsTable();
+
+    const [[carrierRows], [promoRows]] = await Promise.all([
+      pool.query(
+        `SELECT cc.market_id, cc.callsign, cc.status, cc.challenge_commodity, cc.challenge_price,
+                cc.verified_at, cc.created_at,
+                st.name AS station_name, st.distance_ls, st.max_pad_size, st.updated_at AS eddn_updated_at,
+                s.system_address, s.name AS system_name,
+                cs.display_name, cs.docking_access, cs.notorious_allowed, cs.tariff_pct, cs.services,
+                cs.squadron_tag, cs.jump_destination, cs.jump_eta, cs.public_note, cs.is_public,
+                cs.updated_at AS settings_updated_at,
+                (SELECT COUNT(*) FROM station_markets sm WHERE sm.market_id = cc.market_id AND (sm.stock > 0 OR sm.demand > 0)) AS market_items,
+                (SELECT COUNT(*) FROM carrier_promotions cp WHERE cp.market_id = cc.market_id AND cp.user_id = cc.user_id AND cp.expires_at > UTC_TIMESTAMP()) AS active_promotions
+         FROM carrier_claims cc
+         LEFT JOIN stations st ON st.market_id = cc.market_id
+         LEFT JOIN systems s ON s.system_address = st.system_address
+         LEFT JOIN carrier_settings cs ON cs.market_id = cc.market_id
+         WHERE cc.user_id = ?
+         ORDER BY (cc.status = 'verified') DESC, cc.created_at DESC`,
+        [req.user.id]
+      ),
+      pool.query(
+        `SELECT cp.id, cp.user_id, u.username, cp.market_id, cp.commodity_id,
+                cp.order_type, cp.note, cp.expires_at, cp.created_at,
+                st.name AS carrier_name, st.max_pad_size, st.distance_ls,
+                s.system_address, s.name AS system_name,
+                c.symbol AS commodity_symbol, c.name AS commodity_name,
+                sm.buy_price, sm.sell_price, sm.stock, sm.demand, sm.updated_at AS market_updated_at,
+                (cc.status = 'verified' AND cc.user_id = cp.user_id) AS owner_verified
+         FROM carrier_promotions cp
+         INNER JOIN users u ON u.id = cp.user_id
+         INNER JOIN stations st ON st.market_id = cp.market_id
+         INNER JOIN systems s ON s.system_address = st.system_address
+         INNER JOIN commodities c ON c.id = cp.commodity_id
+         LEFT JOIN station_markets sm ON sm.market_id = cp.market_id AND sm.commodity_id = cp.commodity_id
+         LEFT JOIN carrier_claims cc ON cc.market_id = cp.market_id
+         WHERE cp.user_id = ? AND cp.expires_at > UTC_TIMESTAMP()
+         ORDER BY cp.created_at DESC`,
+        [req.user.id]
+      ),
+    ]);
+
+    res.json({
+      carriers: carrierRows.map((r) => ({
+        market_id: String(r.market_id),
+        callsign: r.station_name || r.callsign,
+        status: r.status,
+        challenge_commodity: r.challenge_commodity,
+        challenge_price: Number(r.challenge_price),
+        verified_at: r.verified_at,
+        system_address: r.system_address ? String(r.system_address) : null,
+        system_name: r.system_name || null,
+        distance_ls: r.distance_ls !== null && r.distance_ls !== undefined ? Number(r.distance_ls) : null,
+        max_pad_size: r.max_pad_size || 'L',
+        market_items: Number(r.market_items ?? 0),
+        active_promotions: Number(r.active_promotions ?? 0),
+        eddn_updated_at: r.eddn_updated_at,
+        settings: {
+          display_name: r.display_name || '',
+          docking_access: r.docking_access || 'all',
+          notorious_allowed: r.notorious_allowed !== null && r.notorious_allowed !== undefined ? Boolean(Number(r.notorious_allowed)) : true,
+          tariff_pct: Number(r.tariff_pct ?? 0),
+          services: parseJsonArray(r.services),
+          squadron_tag: r.squadron_tag || '',
+          jump_destination: r.jump_destination || '',
+          jump_eta: r.jump_eta || '',
+          public_note: r.public_note || '',
+          is_public: r.is_public !== null && r.is_public !== undefined ? Boolean(Number(r.is_public)) : true,
+          updated_at: r.settings_updated_at || null,
+        },
+      })),
+      promotions: promoRows.map((r) => ({
+        ...r,
+        id: Number(r.id),
+        user_id: Number(r.user_id),
+        market_id: String(r.market_id),
+        system_address: String(r.system_address),
+        commodity_id: Number(r.commodity_id),
+        buy_price: Number(r.buy_price ?? 0),
+        sell_price: Number(r.sell_price ?? 0),
+        stock: Number(r.stock ?? 0),
+        demand: Number(r.demand ?? 0),
+        owner_verified: Number(r.owner_verified ?? 0),
+      })),
+    });
+  } catch (err) {
+    console.error('[API] /api/dashboard error:', err.message);
+    res.status(500).json({ error: 'Failed to load dashboard data' });
+  }
+});
+
+app.put('/api/carriers/:marketId/settings', requireAuth, async (req, res) => {
+  const marketId = String(req.params.marketId ?? '').trim();
+  if (!/^\d+$/.test(marketId)) {
+    res.status(400).json({ error: 'Valid carrier market_id is required.' });
+    return;
+  }
+
+  try {
+    await ensureCarrierSettingsTable();
+
+    const [claims] = await pool.query(
+      'SELECT user_id, status FROM carrier_claims WHERE market_id = ? LIMIT 1',
+      [marketId]
+    );
+    if (claims.length === 0 || Number(claims[0].user_id) !== req.user.id) {
+      res.status(403).json({ error: 'Claim this Fleet Carrier on your account before editing its settings.' });
+      return;
+    }
+
+    const body = req.body ?? {};
+    const displayName = typeof body.display_name === 'string' ? body.display_name.trim().slice(0, 96) : '';
+    const dockingAccess = ALLOWED_DOCKING_ACCESS.has(body.docking_access) ? body.docking_access : 'all';
+    const notoriousAllowed = body.notorious_allowed === false ? 0 : 1;
+    const tariffPct = Math.min(Math.max(Math.round(Number(body.tariff_pct ?? 0) || 0), 0), 100);
+    const services = Array.isArray(body.services)
+      ? [...new Set(body.services.filter((s) => typeof s === 'string' && ALLOWED_CARRIER_SERVICES.has(s)))]
+      : [];
+    const squadronTag = typeof body.squadron_tag === 'string' ? body.squadron_tag.trim().slice(0, 16) : '';
+    const jumpDestination =
+      typeof body.jump_destination === 'string' ? body.jump_destination.trim().slice(0, 128) : '';
+    const jumpEta = typeof body.jump_eta === 'string' ? body.jump_eta.trim().slice(0, 64) : '';
+    const publicNote = typeof body.public_note === 'string' ? body.public_note.trim().slice(0, 280) : '';
+    const isPublic = body.is_public === false ? 0 : 1;
+
+    await pool.query(
+      `INSERT INTO carrier_settings (
+         market_id, user_id, display_name, docking_access, notorious_allowed, tariff_pct,
+         services, squadron_tag, jump_destination, jump_eta, public_note, is_public
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         user_id = VALUES(user_id),
+         display_name = VALUES(display_name),
+         docking_access = VALUES(docking_access),
+         notorious_allowed = VALUES(notorious_allowed),
+         tariff_pct = VALUES(tariff_pct),
+         services = VALUES(services),
+         squadron_tag = VALUES(squadron_tag),
+         jump_destination = VALUES(jump_destination),
+         jump_eta = VALUES(jump_eta),
+         public_note = VALUES(public_note),
+         is_public = VALUES(is_public)`,
+      [
+        marketId,
+        req.user.id,
+        displayName,
+        dockingAccess,
+        notoriousAllowed,
+        tariffPct,
+        JSON.stringify(services),
+        squadronTag,
+        jumpDestination,
+        jumpEta,
+        publicNote,
+        isPublic,
+      ]
+    );
+
+    res.json({
+      ok: true,
+      settings: {
+        display_name: displayName,
+        docking_access: dockingAccess,
+        notorious_allowed: Boolean(notoriousAllowed),
+        tariff_pct: tariffPct,
+        services,
+        squadron_tag: squadronTag,
+        jump_destination: jumpDestination,
+        jump_eta: jumpEta,
+        public_note: publicNote,
+        is_public: Boolean(isPublic),
+        updated_at: new Date().toISOString(),
+      },
+    });
+  } catch (err) {
+    console.error('[API] PUT /api/carriers/:marketId/settings error:', err.message);
+    res.status(500).json({ error: 'Failed to save carrier settings' });
+  }
+});
+
+app.delete('/api/carriers/:marketId/claim', requireAuth, async (req, res) => {
+  const marketId = String(req.params.marketId ?? '').trim();
+  if (!/^\d+$/.test(marketId)) {
+    res.status(400).json({ error: 'Valid carrier market_id is required.' });
+    return;
+  }
+
+  try {
+    await ensureCarrierSettingsTable();
+    const [result] = await pool.query(
+      'DELETE FROM carrier_claims WHERE market_id = ? AND user_id = ?',
+      [marketId, req.user.id]
+    );
+    if (Number(result.affectedRows ?? 0) === 0) {
+      res.status(404).json({ error: 'Carrier claim not found on your account.' });
+      return;
+    }
+    await pool.query('DELETE FROM carrier_settings WHERE market_id = ? AND user_id = ?', [
+      marketId,
+      req.user.id,
+    ]);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[API] DELETE /api/carriers/:marketId/claim error:', err.message);
+    res.status(500).json({ error: 'Failed to remove carrier claim' });
   }
 });
 

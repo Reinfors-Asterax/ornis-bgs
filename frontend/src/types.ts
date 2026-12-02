@@ -301,3 +301,36 @@ export interface CarrierPromotion {
   expires_at: string;
   created_at: string;
 }
+
+export type DockingAccess = 'all' | 'squadronfriends' | 'squadron' | 'friends' | 'none';
+
+export interface CarrierSettings {
+  display_name: string;
+  docking_access: DockingAccess;
+  notorious_allowed: boolean;
+  tariff_pct: number;
+  services: string[];
+  squadron_tag: string;
+  jump_destination: string;
+  jump_eta: string;
+  public_note: string;
+  is_public: boolean;
+  updated_at?: string | null;
+}
+
+export interface DashboardCarrier {
+  market_id: string;
+  callsign: string;
+  status: 'pending' | 'verified';
+  challenge_commodity: string;
+  challenge_price: number;
+  verified_at: string | null;
+  system_address: string | null;
+  system_name: string | null;
+  distance_ls: number | null;
+  max_pad_size: string;
+  market_items: number;
+  active_promotions: number;
+  eddn_updated_at: string | null;
+  settings: CarrierSettings;
+}

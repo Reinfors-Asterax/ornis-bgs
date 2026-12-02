@@ -2719,6 +2719,180 @@ select.api-param-input option {
   font-weight: 600;
 }
 
+/* Commander Dashboard */
+.user-pill-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  cursor: pointer;
+}
+
+.user-pill-link:hover {
+  color: var(--accent);
+}
+
+.dash-gate {
+  display: grid;
+  place-items: center;
+  padding: 48px 16px;
+}
+
+.dash-gate-card {
+  max-inline-size: 460px;
+  text-align: center;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  padding: 28px 24px;
+}
+
+.dash-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-block-end: 18px;
+  padding-block-end: 12px;
+  border-block-end: 1px solid var(--border);
+}
+
+.dash-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.dash-tab:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.dash-tab.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.dash-layout {
+  display: grid;
+  grid-template-columns: 270px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+@media (max-width: 860px) {
+  .dash-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.dash-sidebar {
+  display: grid;
+  gap: 8px;
+}
+
+.dash-carrier-item {
+  display: grid;
+  gap: 4px;
+  text-align: left;
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.dash-carrier-item:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.dash-carrier-item.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.dash-main {
+  display: grid;
+  gap: 16px;
+}
+
+.dash-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 16px 18px;
+  display: grid;
+  gap: 14px;
+}
+
+.dash-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.dash-card-title {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 600;
+}
+
+.dash-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+}
+
+.dash-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px 22px;
+}
+
+.dash-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.84rem;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.dash-toggle input[type='checkbox'] {
+  accent-color: var(--accent);
+  inline-size: 15px;
+  block-size: 15px;
+}
+
+.dash-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
 /* Commodity Trading & Station Market UI */
 .trade-form-grid {
   display: grid;

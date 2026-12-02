@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import {
   Compass,
   Home,
+  LayoutDashboard,
   LogIn,
   LogOut,
   Monitor,
@@ -29,8 +30,11 @@ const TradePage = lazy(() =>
 const ApiDocsPage = lazy(() =>
   import('./components/ApiDocsPage').then((m) => ({ default: m.ApiDocsPage }))
 );
+const DashboardPage = lazy(() =>
+  import('./components/DashboardPage').then((m) => ({ default: m.DashboardPage }))
+);
 
-type View = 'landing' | 'explorer' | 'trade' | 'api';
+type View = 'landing' | 'explorer' | 'trade' | 'api' | 'dashboard';
 type ThemeMode = 'light dark' | 'dark' | 'light';
 
 function parseHash(): { view: View; systemAddress: string | null; factionId: number | null } {
@@ -38,6 +42,7 @@ function parseHash(): { view: View; systemAddress: string | null; factionId: num
   if (hash === 'explorer') return { view: 'explorer', systemAddress: null, factionId: null };
   if (hash === 'trade') return { view: 'trade', systemAddress: null, factionId: null };
   if (hash === 'api') return { view: 'api', systemAddress: null, factionId: null };
+  if (hash === 'dashboard') return { view: 'dashboard', systemAddress: null, factionId: null };
   const sysMatch = hash.match(/^system\/(\d+)$/);
   if (sysMatch) {
     return { view: 'explorer', systemAddress: sysMatch[1], factionId: null };
@@ -310,6 +315,22 @@ export function App() {
                     <span>API</span>
                   </a>
                 </li>
+                {user ? (
+                  <li>
+                    <a
+                      href="#dashboard"
+                      className="nav-link"
+                      aria-current={view === 'dashboard' ? 'page' : undefined}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        navigate('dashboard');
+                      }}
+                    >
+                      <LayoutDashboard size={15} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Dashboard</span>
+                    </a>
+                  </li>
+                ) : null}
               </ul>
             </nav>
           </div>
@@ -343,8 +364,15 @@ export function App() {
 
             {user ? (
               <div className="user-pill">
-                <User size={13} strokeWidth={1.75} aria-hidden="true" />
-                <span>{user.username}</span>
+                <button
+                  type="button"
+                  className="user-pill-link"
+                  title="Open Commander Dashboard"
+                  onClick={() => navigate('dashboard')}
+                >
+                  <User size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <span>{user.username}</span>
+                </button>
                 <button
                   type="button"
                   className="icon-btn"
@@ -407,6 +435,21 @@ export function App() {
           {view === 'trade' ? <TradePage onInspectSystem={handleInspectSystem} /> : null}
 
           {view === 'api' ? <ApiDocsPage /> : null}
+
+          {view === 'dashboard' ? (
+            <DashboardPage
+              user={user}
+              onRequireAuth={openAuth}
+              onRefreshSession={() => void refreshSession()}
+              onInspectSystem={handleInspectSystem}
+              onLogout={() => void handleLogout()}
+              onAccountDeleted={() => {
+                setUser(null);
+                setClaims([]);
+                navigate('landing');
+              }}
+            />
+          ) : null}
         </Suspense>
       </main>
 

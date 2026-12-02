@@ -218,3 +218,27 @@ CREATE TABLE IF NOT EXISTS carrier_promotions (
     FOREIGN KEY (commodity_id) REFERENCES commodities (id)
     ON DELETE CASCADE
 ) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS carrier_settings (
+  market_id BIGINT UNSIGNED NOT NULL,
+  user_id INT UNSIGNED NOT NULL,
+  display_name VARCHAR(96) DEFAULT '',
+  docking_access VARCHAR(24) NOT NULL DEFAULT 'all',
+  notorious_allowed TINYINT(1) NOT NULL DEFAULT 1,
+  tariff_pct TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  services JSON DEFAULT NULL,
+  squadron_tag VARCHAR(16) DEFAULT '',
+  jump_destination VARCHAR(128) DEFAULT '',
+  jump_eta VARCHAR(64) DEFAULT '',
+  public_note VARCHAR(280) DEFAULT '',
+  is_public TINYINT(1) NOT NULL DEFAULT 1,
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (market_id),
+  KEY idx_carrier_settings_user (user_id),
+  CONSTRAINT fk_carrier_settings_station
+    FOREIGN KEY (market_id) REFERENCES stations (market_id)
+    ON DELETE CASCADE,
+  CONSTRAINT fk_carrier_settings_user
+    FOREIGN KEY (user_id) REFERENCES users (id)
+    ON DELETE CASCADE
+) ENGINE=InnoDB;
