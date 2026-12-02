@@ -390,18 +390,6 @@ export function ExplorerPage({
     const near = debouncedNear;
 
     async function runQuery() {
-      if (mode === 'systems' && !q && !near && !stateFilter) {
-        setSystemResults([]);
-        setNearOriginName(null);
-        setHasMore(false);
-        return;
-      }
-      if (mode === 'factions' && !q) {
-        setFactionResults([]);
-        setHasMore(false);
-        return;
-      }
-
       const searchKey =
         mode === 'systems'
           ? `sys:${q.toLowerCase()}:${stateFilter}:${near.toLowerCase()}:${radiusLy || '30'}`
@@ -570,7 +558,9 @@ export function ExplorerPage({
     }
   }
 
+  const hasDetailOpen = Boolean(selectedSystem || selectedFaction);
   const showSearchResults =
+    hasDetailOpen &&
     resultsOpen &&
     ((mode === 'systems' &&
       (debouncedQuery.length > 0 || debouncedNear.length > 0 || stateFilter.length > 0)) ||
@@ -1023,24 +1013,169 @@ export function ExplorerPage({
             )}
           </div>
         ) : (
-          <div className="inspector-card">
-            <div className="detail-empty" style={{ minBlockSize: '300px' }}>
-              <Compass
-                size={30}
-                strokeWidth={1.5}
-                style={{ color: 'var(--accent)' }}
-                aria-hidden="true"
-              />
-              <div style={{ display: 'grid', gap: '6px' }}>
-                <p style={{ margin: 0, fontWeight: 500, color: 'var(--text)' }}>
-                  Search for a star system or minor faction above
-                </p>
-                <p style={{ margin: 0, fontSize: '0.86rem' }}>
-                  You can also switch to Conflicts or press <kbd className="kbd">Ctrl K</kbd> to
-                  jump anywhere.
+          <div className="inspector-card explorer-directory">
+            <div className="explorer-dir-head">
+              <div>
+                <h2 className="explorer-dir-title">
+                  {mode === 'systems'
+                    ? nearOriginName
+                      ? `Systems within ${radiusLy || 30} Ly of ${nearOriginName}`
+                      : debouncedQuery
+                        ? `Systems matching "${debouncedQuery}"`
+                        : stateFilter
+                          ? `Systems in ${stateFilter}`
+                          : 'Recently Updated Systems'
+                    : debouncedQuery
+                      ? `Factions matching "${debouncedQuery}"`
+                      : 'Top Minor Factions'}
+                </h2>
+                <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.82rem' }}>
+                  {mode === 'systems'
+                    ? 'Click any system to inspect faction influence, conflicts, stations, and 30-day history.'
+                    : 'Click any minor faction to inspect controlled systems, expansion footprint, and conflicts.'}
                 </p>
               </div>
+              {mode === 'systems' ? (
+                <div className="explorer-quick-chips" role="group" aria-label="Quick BGS state filter">
+                  {['', 'War', 'CivilWar', 'Election', 'Boom', 'Expansion', 'Retreat'].map((st) => (
+                    <button
+                      key={st || 'all'}
+                      type="button"
+                      className="filter-chip"
+                      aria-pressed={stateFilter === st}
+                      onClick={() => setStateFilter(st)}
+                    >
+                      {st === 'CivilWar' ? 'Civil War' : st || 'All'}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
             </div>
+
+            {searching ? (
+              <div className="explorer-dir-grid">
+                {Array.from({ length: 9 }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    className="skeleton-line"
+                    style={{ blockSize: '82px', borderRadius: '10px' }}
+                  />
+                ))}
+              </div>
+            ) : mode === 'systems' ? (
+              systemResults.length === 0 ? (
+                <div className="detail-empty" style={{ minBlockSize: '220px' }}>
+                  <Compass
+                    size={26}
+                    strokeWidth={1.5}
+                    style={{ color: 'var(--accent)' }}
+                    aria-hidden="true"
+                  />
+                  <p style={{ margin: 0, fontWeight: 500, color: 'var(--text)' }}>
+                    No matching star systems found
+                  </p>
+                  <p style={{ margin: 0, fontSize: '0.84rem' }}>
+                    Try clearing your filters or searching another system name.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="explorer-dir-grid">
+                    {systemResults.map((sys) => (
+                      <button
+                        key={sys.system_address}
+                        type="button"
+                        className="explorer-dir-card"
+                        onMouseEnter={() => prefetchSystemDetail(sys.system_address)}
+                        onFocus={() => prefetchSystemDetail(sys.system_address)}
+                        onClick={() => navigateToSystem(sys.system_address, false)}
+                      >
+                        <div className="explorer-dir-card-top">
+                          <strong className="explorer-dir-card-name">{sys.name}</strong>
+                          <span className="mono muted explorer-dir-card-time">
+                            {sys.distance_ly !== undefined
+                              ? `${Number(sys.distance_ly).toFixed(1)} Ly`
+                              : formatRelativeTime(sys.updated_at)}
+                          </span>
+                        </div>
+                        <div className="explorer-dir-card-faction">
+                          {sys.controlling_faction ?? 'Uncontrolled'}
+                        </div>
+                        <div className="explorer-dir-card-meta muted">
+                          <span>{formatEdToken(sys.economy) || '—'}</span>
+                          <span>{sys.allegiance || 'Independent'}</span>
+                          {sys.population > 0 ? (
+                            <span className="mono">{formatNumber(sys.population)}</span>
+                          ) : null}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                  {hasMore ? (
+                    <div style={{ marginBlockStart: '16px', textAlign: 'center' }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={loadingMore}
+                        onClick={() => void loadMore()}
+                      >
+                        {loadingMore ? 'Loading...' : 'Load more systems'}
+                      </button>
+                    </div>
+                  ) : null}
+                </>
+              )
+            ) : factionResults.length === 0 ? (
+              <div className="detail-empty" style={{ minBlockSize: '220px' }}>
+                <Users
+                  size={26}
+                  strokeWidth={1.5}
+                  style={{ color: 'var(--accent)' }}
+                  aria-hidden="true"
+                />
+                <p style={{ margin: 0, fontWeight: 500, color: 'var(--text)' }}>
+                  No matching minor factions found
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="explorer-dir-grid">
+                  {factionResults.map((fac) => (
+                    <button
+                      key={fac.id}
+                      type="button"
+                      className="explorer-dir-card"
+                      onMouseEnter={() => prefetchFactionDetail(fac.id)}
+                      onFocus={() => prefetchFactionDetail(fac.id)}
+                      onClick={() => navigateToFaction(fac.id, false)}
+                    >
+                      <div className="explorer-dir-card-top">
+                        <strong className="explorer-dir-card-name">{fac.name}</strong>
+                        <span className="state-pill state-neutral mono" style={{ flexShrink: 0 }}>
+                          {fac.system_count} sys
+                        </span>
+                      </div>
+                      <div className="explorer-dir-card-meta muted" style={{ marginBlockStart: '4px' }}>
+                        <span>{formatEdToken(fac.government) || '—'}</span>
+                        <span>{fac.allegiance || 'Independent'}</span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+                {hasMore ? (
+                  <div style={{ marginBlockStart: '16px', textAlign: 'center' }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={loadingMore}
+                      onClick={() => void loadMore()}
+                    >
+                      {loadingMore ? 'Loading...' : 'Load more factions'}
+                    </button>
+                  </div>
+                ) : null}
+              </>
+            )}
           </div>
         )}
       </section>

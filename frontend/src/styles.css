@@ -3512,14 +3512,19 @@ select.api-param-input option {
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--surface);
-  padding: 14px 16px;
+  padding: 15px 16px;
   display: grid;
-  gap: 8px;
+  gap: 11px;
+  align-content: start;
+  transition: border-color 140ms ease;
+}
+
+.promo-card:hover {
+  border-color: var(--border-strong);
 }
 
 .promo-card-top,
 .promo-card-price,
-.promo-card-carrier,
 .promo-card-foot {
   display: flex;
   align-items: center;
@@ -3527,26 +3532,176 @@ select.api-param-input option {
   gap: 8px;
 }
 
-.promo-card-price {
-  font-size: 0.94rem;
+.promo-card-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.promo-card-commodity {
+  font-size: 0.98rem;
   font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.promo-card-price {
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 0.88rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.promo-card-qty {
+  font-size: 0.76rem;
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 .promo-card-carrier {
+  display: grid;
+  gap: 5px;
   font-size: 0.84rem;
+}
+
+.promo-card-carrier-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.promo-card-callsign {
+  white-space: nowrap;
+  letter-spacing: 0.02em;
+}
+
+.promo-verified-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.promo-card-system {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.82rem;
+  text-align: left;
+  justify-content: flex-start;
+  line-height: 1.35;
 }
 
 .promo-card-note {
   margin: 0;
   font-size: 0.82rem;
   color: var(--text-2);
-  line-height: 1.4;
+  line-height: 1.45;
 }
 
 .promo-card-foot {
-  font-size: 0.74rem;
-  padding-block-start: 6px;
+  font-size: 0.75rem;
+  padding-block-start: 8px;
   border-block-start: 1px solid var(--border);
+}
+
+/* Explorer Live Directory */
+.explorer-directory {
+  display: grid;
+  gap: 16px;
+}
+
+.explorer-dir-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block-end: 12px;
+  border-block-end: 1px solid var(--border);
+}
+
+.explorer-dir-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.explorer-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.explorer-dir-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.explorer-dir-card {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, transform 140ms ease;
+}
+
+.explorer-dir-card:hover,
+.explorer-dir-card:focus-visible {
+  border-color: var(--accent);
+  background: var(--surface);
+  transform: translateY(-1px);
+  outline: none;
+}
+
+.explorer-dir-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.explorer-dir-card-name {
+  font-size: 0.92rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.explorer-dir-card-time {
+  font-size: 0.72rem;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.explorer-dir-card-faction {
+  font-size: 0.82rem;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.explorer-dir-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-size: 0.74rem;
 }
 
 /* Legal / Privacy Modal */

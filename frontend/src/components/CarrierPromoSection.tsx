@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   BadgeCheck,
   Download,
+  MapPin,
   Megaphone,
   Package,
   Plus,
@@ -358,7 +359,7 @@ export function CarrierPromoSection({
             return (
               <div key={p.id} className="promo-card">
                 <div className="promo-card-top">
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <div className="promo-card-title-row">
                     <span
                       className={
                         isLoadingOrder ? 'state-pill state-ok' : 'state-pill state-warn'
@@ -366,13 +367,13 @@ export function CarrierPromoSection({
                     >
                       {isLoadingOrder ? 'Loading' : 'Unloading'}
                     </span>
-                    <strong>{p.commodity_name}</strong>
+                    <strong className="promo-card-commodity">{p.commodity_name}</strong>
                   </div>
                   {user && user.id === p.user_id ? (
                     <button
                       type="button"
                       className="icon-btn"
-                      style={{ inlineSize: '26px', blockSize: '26px' }}
+                      style={{ inlineSize: '26px', blockSize: '26px', flexShrink: 0 }}
                       title="Remove promotion"
                       aria-label="Remove promotion"
                       onClick={() => void deletePromotion(p.id)}
@@ -383,41 +384,43 @@ export function CarrierPromoSection({
                 </div>
 
                 <div className="promo-card-price mono">
-                  <span>{price > 0 ? `${formatNumber(price)} Cr/t` : 'Check market'}</span>
-                  <span className="muted" style={{ fontSize: '0.78rem' }}>
+                  <span className="promo-card-rate">
+                    {price > 0 ? `${formatNumber(price)} Cr/t` : 'Live market price'}
+                  </span>
+                  <span className="muted promo-card-qty">
                     {qty > 0
-                      ? `${formatNumber(qty)}t ${isLoadingOrder ? 'demand' : 'stock'}`
-                      : 'Live EDDN'}
+                      ? `${formatNumber(qty)} t ${isLoadingOrder ? 'demand' : 'stock'}`
+                      : 'EDDN synced'}
                   </span>
                 </div>
 
                 <div className="promo-card-carrier">
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                    <strong>{p.carrier_name}</strong>
+                  <div className="promo-card-carrier-row">
+                    <strong className="mono promo-card-callsign">{p.carrier_name}</strong>
                     {p.owner_verified ? (
                       <span
-                        className="state-pill state-ok"
-                        title="Verified Fleet Carrier Owner via EDDN"
+                        className="state-pill state-ok promo-verified-pill"
+                        title="Verified Fleet Carrier Owner"
                       >
                         <BadgeCheck size={11} aria-hidden="true" />
                         <span>Verified</span>
                       </span>
                     ) : null}
-                  </span>
+                  </div>
                   <button
                     type="button"
-                    className="link-btn"
-                    style={{ fontSize: '0.82rem' }}
+                    className="link-btn promo-card-system"
                     onClick={() => onInspectSystem(p.system_address)}
                   >
-                    {p.system_name}
+                    <MapPin size={12} aria-hidden="true" style={{ flexShrink: 0 }} />
+                    <span>{p.system_name}</span>
                   </button>
                 </div>
 
                 {p.note ? <p className="promo-card-note">{p.note}</p> : null}
 
                 <div className="promo-card-foot muted">
-                  <span>by {p.username}</span>
+                  <span>CMDR {p.username}</span>
                   <span className="mono" title={formatUtcTime(p.market_updated_at ?? p.created_at)}>
                     {formatRelativeTime(p.market_updated_at ?? p.created_at)}
                   </span>

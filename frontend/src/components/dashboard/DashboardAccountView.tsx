@@ -48,7 +48,7 @@ export function DashboardAccountView({
   return (
     <section
       className="dash-panel"
-      style={{ maxInlineSize: '640px' }}
+      style={{ maxInlineSize: '760px' }}
       aria-label="Account and recovery settings"
     >
       <div

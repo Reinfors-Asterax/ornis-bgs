@@ -84,7 +84,8 @@ export function DashboardPage({
   const [rightTab, setRightTab] = useState<RightPanelTab>('overrides');
   const [carriers, setCarriers] = useState<DashboardCarrier[]>([]);
   const [promotions, setPromotions] = useState<CarrierPromotion[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const [draft, setDraft] = useState<CarrierSettings>(EMPTY_SETTINGS);
@@ -124,36 +125,42 @@ export function DashboardPage({
   const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [copiedRecovery, setCopiedRecovery] = useState(false);
 
-  const loadDashboard = useCallback(async () => {
-    if (!user) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    try {
-      const res = await fetch('/api/dashboard', { credentials: 'same-origin' });
-      if (!res.ok) return;
-      const json = (await res.json()) as {
-        carriers: DashboardCarrier[];
-        promotions: CarrierPromotion[];
-      };
-      setCarriers(json.carriers ?? []);
-      setPromotions(json.promotions ?? []);
-      setSelectedId((prev) => {
-        if (prev && json.carriers.some((c) => c.market_id === prev)) return prev;
-        return json.carriers[0]?.market_id ?? null;
-      });
-    } finally {
-      setLoading(false);
-    }
-  }, [user]);
+  const userId = user?.id ?? null;
+
+  const loadDashboard = useCallback(
+    async (silent = false) => {
+      if (!userId) {
+        setInitialLoading(false);
+        return;
+      }
+      if (!silent) setSyncing(true);
+      try {
+        const res = await fetch('/api/dashboard', { credentials: 'same-origin' });
+        if (!res.ok) return;
+        const json = (await res.json()) as {
+          carriers: DashboardCarrier[];
+          promotions: CarrierPromotion[];
+        };
+        setCarriers(json.carriers ?? []);
+        setPromotions(json.promotions ?? []);
+        setSelectedId((prev) => {
+          if (prev && json.carriers.some((c) => c.market_id === prev)) return prev;
+          return json.carriers[0]?.market_id ?? null;
+        });
+      } finally {
+        setInitialLoading(false);
+        setSyncing(false);
+      }
+    },
+    [userId]
+  );
 
   useEffect(() => {
-    void loadDashboard();
+    void loadDashboard(true);
   }, [loadDashboard]);
 
   const loadEdmcToken = useCallback(async () => {
-    if (!user) return;
+    if (!userId) return;
     try {
       const res = await fetch('/api/edmc/token', { credentials: 'same-origin' });
       if (res.ok) {
@@ -163,7 +170,7 @@ export function DashboardPage({
     } catch {
       // ignore
     }
-  }, [user]);
+  }, [userId]);
 
   useEffect(() => {
     void loadEdmcToken();
@@ -509,7 +516,12 @@ export function DashboardPage({
           </h1>
         </div>
         <div className="dash-header-actions">
-          <div className="dash-seg-tabs" style={{ gridTemplateColumns: '1fr 1fr' }} role="tablist" aria-label="Dashboard view">
+          <div
+            className="dash-seg-tabs"
+            style={{ gridTemplateColumns: '1fr 1fr', minInlineSize: '210px' }}
+            role="tablist"
+            aria-label="Dashboard view"
+          >
             <button
               type="button"
               role="tab"
@@ -534,27 +546,34 @@ export function DashboardPage({
               <span>Account</span>
             </button>
           </div>
-          {dashView === 'carriers' ? (
-            <>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => void loadDashboard()}
-                disabled={loading}
-              >
-                <RefreshCw size={13} aria-hidden="true" />
-                <span>Sync</span>
-              </button>
-              <button
-                type="button"
-                className={addOpen ? 'btn btn-sm' : 'btn btn-primary btn-sm'}
-                onClick={() => setAddOpen((prev) => !prev)}
-              >
-                {addOpen ? <X size={14} aria-hidden="true" /> : <Plus size={14} aria-hidden="true" />}
-                <span>{addOpen ? 'Close' : 'Link Carrier'}</span>
-              </button>
-            </>
-          ) : null}
+          <div
+            className="dash-header-carrier-btns"
+            style={{
+              display: 'inline-flex',
+              gap: '8px',
+              visibility: dashView === 'carriers' ? 'visible' : 'hidden',
+              pointerEvents: dashView === 'carriers' ? 'auto' : 'none',
+            }}
+            aria-hidden={dashView !== 'carriers'}
+          >
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void loadDashboard(false)}
+              disabled={syncing}
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+              <span>{syncing ? 'Syncing...' : 'Sync'}</span>
+            </button>
+            <button
+              type="button"
+              className={addOpen ? 'btn btn-sm' : 'btn btn-primary btn-sm'}
+              onClick={() => setAddOpen((prev) => !prev)}
+            >
+              {addOpen ? <X size={14} aria-hidden="true" /> : <Plus size={14} aria-hidden="true" />}
+              <span>{addOpen ? 'Close' : 'Link Carrier'}</span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -640,14 +659,14 @@ export function DashboardPage({
             <button
               type="button"
               className="btn btn-sm"
-              disabled={loading}
+              disabled={syncing}
               onClick={() => {
-                void loadDashboard();
+                void loadDashboard(false);
                 onRefreshSession();
               }}
             >
               <RefreshCw size={13} aria-hidden="true" />
-              <span>Check for Synced Carrier</span>
+              <span>{syncing ? 'Checking...' : 'Check for Synced Carrier'}</span>
             </button>
           </div>
 
@@ -710,8 +729,13 @@ export function DashboardPage({
       ) : null}
 
       {/* Main Content */}
-      {loading ? (
-        <p className="muted">Syncing Fleet Carrier telemetry...</p>
+      {initialLoading ? (
+        <div className="dash-panel" aria-label="Loading carrier dashboard">
+          <div className="skeleton-stack">
+            <div className="skeleton-line" style={{ blockSize: '36px', inlineSize: '38%' }} />
+            <div className="skeleton-line" style={{ blockSize: '120px' }} />
+          </div>
+        </div>
       ) : !activeCarrier ? (
         <div className="dash-empty">
           <Package size={24} strokeWidth={1.5} className="muted" aria-hidden="true" />
