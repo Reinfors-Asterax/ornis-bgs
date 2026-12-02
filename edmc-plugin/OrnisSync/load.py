@@ -21,9 +21,10 @@ import queue
 import threading
 import time
 import tkinter as tk
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from tkinter import ttk
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -40,7 +41,7 @@ from config import appname, config  # type: ignore
 Entry = getattr(nb, "EntryMenu", None) or getattr(nb, "Entry", None) or ttk.Entry
 
 PLUGIN_NAME = "OrnisSync"
-PLUGIN_VERSION = "1.2.0"
+PLUGIN_VERSION = "1.3.0"
 
 CFG_API_URL = "ornis_sync_api_url"
 CFG_TOKEN = "ornis_sync_token"
@@ -464,6 +465,129 @@ class OrnisSyncManager:
 
         self.request_ui_refresh("Sync failed (will retry next event)")
 
+    def get_journal_dir(self) -> Optional[str]:
+        jdir = (config.get_str("journaldir") or "").strip()
+        if jdir and os.path.isdir(jdir):
+            return jdir
+        default_dir = getattr(config, "default_journal_dir", None)
+        if default_dir and os.path.isdir(str(default_dir)):
+            return str(default_dir)
+        fallback = os.path.join(
+            os.path.expanduser("~"),
+            "Saved Games",
+            "Frontier Developments",
+            "Elite Dangerous",
+        )
+        return fallback if os.path.isdir(fallback) else None
+
+    def sync_from_recent_journals(self) -> None:
+        """Scan the latest Elite Dangerous journal logs off the UI thread and sync latest CarrierStats."""
+        if not self.get_token():
+            self.request_ui_refresh("Set token in Settings")
+            return
+        self.request_ui_refresh("Scanning journals...")
+
+        def _scan() -> None:
+            # If we already have a cached carrier_id from this session, we can still prefer fresh journal CarrierStats
+            jdir = self.get_journal_dir()
+            latest_stats: Optional[Dict[str, Any]] = None
+            latest_cmdr: Optional[str] = None
+            latest_system: Optional[str] = None
+            latest_station: Optional[str] = None
+
+            if jdir:
+                try:
+                    files: List[str] = [
+                        os.path.join(jdir, f)
+                        for f in os.listdir(jdir)
+                        if f.startswith("Journal.") and f.endswith(".log")
+                    ]
+                    files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+                    for fpath in files[:8]:
+                        file_cmdr = None
+                        file_sys = None
+                        file_sta = None
+                        try:
+                            with open(fpath, "r", encoding="utf-8", errors="replace") as fh:
+                                for line in fh:
+                                    if (
+                                        '"CarrierStats"' not in line
+                                        and '"Commander"' not in line
+                                        and '"LoadGame"' not in line
+                                        and '"Docked"' not in line
+                                        and '"Location"' not in line
+                                        and '"Undocked"' not in line
+                                    ):
+                                        continue
+                                    try:
+                                        ev = json.loads(line)
+                                    except Exception:
+                                        continue
+                                    et = ev.get("event")
+                                    if et in ("Commander", "LoadGame") and ev.get("Name"):
+                                        file_cmdr = ev.get("Name")
+                                    elif et == "Location":
+                                        file_sys = ev.get("StarSystem") or file_sys
+                                        file_sta = ev.get("StationName") if ev.get("Docked") else None
+                                    elif et == "Docked":
+                                        file_sys = ev.get("StarSystem") or file_sys
+                                        file_sta = ev.get("StationName")
+                                    elif et == "Undocked":
+                                        file_sta = None
+                                    elif et == "CarrierStats":
+                                        latest_stats = ev
+                                        latest_cmdr = file_cmdr
+                                        latest_system = file_sys
+                                        latest_station = file_sta
+                        except Exception as exc:
+                            logger.warning("Failed reading journal %s: %s", fpath, exc)
+                        if latest_stats is not None:
+                            break
+                except Exception as exc:
+                    logger.warning("Journal directory scan failed: %s", exc)
+
+            if latest_stats is not None:
+                carrier_id = str(latest_stats.get("CarrierID") or "").strip()
+                callsign = str(latest_stats.get("Callsign") or "").strip()
+                name = str(latest_stats.get("Name") or "").strip()
+                docked_here = bool(
+                    latest_station
+                    and callsign
+                    and str(latest_station).strip().upper() == callsign.upper()
+                )
+                with self.lock:
+                    if latest_cmdr:
+                        self.carrier["commander"] = latest_cmdr
+                    if carrier_id:
+                        self.carrier["carrier_id"] = carrier_id
+                    if callsign:
+                        self.carrier["callsign"] = callsign
+                    if name:
+                        self.carrier["name"] = name
+                    if docked_here and latest_system:
+                        self.carrier["current_system"] = latest_system
+                    carrier_system = self.carrier.get("current_system")
+                    carrier_body = self.carrier.get("current_body")
+                    self.state_dirty = True
+
+                self.request_ui_refresh("Syncing carrier...")
+                self.enqueue_sync(
+                    {
+                        "event": "CarrierStats",
+                        "cmdr": latest_cmdr,
+                        "player_system": latest_system,
+                        "carrier_system": carrier_system,
+                        "carrier_body": carrier_body,
+                        "docked_on_carrier": docked_here,
+                        "entry": latest_stats,
+                    }
+                )
+                return
+
+            self.request_ui_refresh("Open Carrier Management in-game")
+
+        threading.Thread(target=_scan, name="OrnisJournalScan", daemon=True).start()
+
     def _worker_loop(self) -> None:
         while not self.stop_event.is_set():
             try:
@@ -550,7 +674,10 @@ def prefs_changed(cmdr: str, is_beta: bool) -> None:
             config.save()
         except Exception:
             pass
-    _mgr.request_ui_refresh("Token configured" if _mgr.get_token() else "No sync token")
+    if _mgr.get_token():
+        _mgr.sync_from_recent_journals()
+    else:
+        _mgr.request_ui_refresh("No sync token")
 
 
 def plugin_app(parent: tk.Frame) -> Optional[tk.Widget]:
@@ -563,15 +690,19 @@ def plugin_app(parent: tk.Frame) -> Optional[tk.Widget]:
     initial = "Ready" if _mgr.get_token() else "Set token in Settings"
     _mgr.status_text = initial
     _mgr.status_label = tk.Label(frame, text=initial)
-    _mgr.status_label.grid(row=0, column=1, padx=(4, 0), sticky=tk.W)
+    _mgr.status_label.grid(row=0, column=1, padx=(4, 4), sticky=tk.W)
+
+    ttk.Button(frame, text="Sync", width=6, command=_mgr.sync_from_recent_journals).grid(
+        row=0, column=2, sticky=tk.E
+    )
 
     tk.Label(frame, text="Carrier:").grid(row=1, column=0, sticky=tk.W)
     _mgr.carrier_label = tk.Label(frame, text="No carrier synced yet")
-    _mgr.carrier_label.grid(row=1, column=1, padx=(4, 0), sticky=tk.W)
+    _mgr.carrier_label.grid(row=1, column=1, columnspan=2, padx=(4, 0), sticky=tk.W)
 
     tk.Label(frame, text="Location:").grid(row=2, column=0, sticky=tk.W)
     _mgr.location_label = tk.Label(frame, text="Location unknown")
-    _mgr.location_label.grid(row=2, column=1, padx=(4, 0), sticky=tk.W)
+    _mgr.location_label.grid(row=2, column=1, columnspan=2, padx=(4, 0), sticky=tk.W)
 
     _mgr.apply_ui_refresh()
     return frame
@@ -579,16 +710,16 @@ def plugin_app(parent: tk.Frame) -> Optional[tk.Widget]:
 
 def capi_fleetcarrier(data: Any) -> None:
     """Authoritative Frontier CAPI carrier update (works remotely & after disconnect)."""
-    if not isinstance(data, dict):
+    if not isinstance(data, Mapping):
         return
 
     name_block = data.get("name") or {}
-    callsign = name_block.get("callsign") if isinstance(name_block, dict) else None
+    callsign = name_block.get("callsign") if isinstance(name_block, Mapping) else None
     vanity = _decode_capi_vanity_name(
-        name_block.get("vanityName") if isinstance(name_block, dict) else ""
+        name_block.get("vanityName") if isinstance(name_block, Mapping) else ""
     )
     market_block = data.get("market")
-    market_id = market_block.get("id") if isinstance(market_block, dict) else None
+    market_id = market_block.get("id") if isinstance(market_block, Mapping) else None
     current_system = data.get("currentStarSystem")
     docking_access = data.get("dockingAccess")
     notorious = data.get("notoriousAccess")
