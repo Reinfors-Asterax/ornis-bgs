@@ -210,4 +210,6 @@ node backend/src/optimize-db.js --compress
 
 ## License
 
+Copyright (C) 2026 [Reinforss-Asterax](https://github.com/Reinforss-Asterax) ([Asterax.xyz](https://asterax.xyz)).
+
 Licensed under the GNU Affero General Public License v3.0. See [LICENSE](./LICENSE) for details.

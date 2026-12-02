@@ -1,6 +1,8 @@
 {
   "name": "ornis-bgs",
   "version": "0.1.0",
+  "author": "Reinforss-Asterax <https://asterax.xyz>",
+  "homepage": "https://asterax.xyz",
   "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
