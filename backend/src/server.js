@@ -364,7 +364,9 @@ app.get('/api/systems/:address/nearby', async (req, res) => {
   }
 
   const radius = Math.min(Math.max(Number(req.query.radius ?? 20) || 20, 1), 100);
-  const limit = Math.min(Math.max(Number(req.query.limit ?? 20) || 20, 1), 50);
+  const limit = Math.min(Math.max(Number(req.query.limit ?? 50) || 50, 1), 100);
+  const rawFactionId = typeof req.query.factionId === 'string' ? req.query.factionId.trim() : '';
+  const requestedFactionId = /^\d+$/.test(rawFactionId) ? Number(rawFactionId) : null;
 
   try {
     const [originRows] = await pool.query(
@@ -377,6 +379,7 @@ app.get('/api/systems/:address/nearby', async (req, res) => {
     }
 
     const origin = originRows[0];
+    const checkFactionId = requestedFactionId ?? origin.controlling_faction_id ?? 0;
     const [rows] = await pool.query(
       `SELECT s.system_address, s.name, s.population, s.allegiance, s.updated_at,
               f.name AS controlling_faction,
@@ -396,7 +399,7 @@ app.get('/api/systems/:address/nearby', async (req, res) => {
        ORDER BY distance_ly ASC
        LIMIT ?`,
       [
-        origin.controlling_faction_id ?? 0,
+        checkFactionId,
         origin.x,
         origin.y,
         origin.z,

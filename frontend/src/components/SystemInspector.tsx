@@ -32,6 +32,8 @@ import { InfluenceChart } from './InfluenceChart';
 
 type InspectorTab = 'overview' | 'factions' | 'nearby' | 'stations' | 'conflicts';
 type FactionSortKey = 'influence' | 'delta' | 'name';
+type ExpansionStatusFilter = 'all' | 'open' | 'full' | 'present';
+type ExpansionRadius = 20 | 30 | 40;
 
 interface SystemInspectorProps {
   detail: SystemDetail;
@@ -59,7 +61,12 @@ export function SystemInspector({
   const [tab, setTab] = useState<InspectorTab>('overview');
   const [nearbySystems, setNearbySystems] = useState<NearbySystem[]>([]);
   const [nearbyLoading, setNearbyLoading] = useState(false);
-  const [nearbyLoadedFor, setNearbyLoadedFor] = useState<string | null>(null);
+  const [nearbyLoadedKey, setNearbyLoadedKey] = useState<string | null>(null);
+  const [nearbyRadius, setNearbyRadius] = useState<ExpansionRadius>(20);
+  const [nearbyFactionId, setNearbyFactionId] = useState<string>('');
+  const [nearbyStatus, setNearbyStatus] = useState<ExpansionStatusFilter>('all');
+  const [nearbyAllegiance, setNearbyAllegiance] = useState<string>('');
+  const [nearbyQuery, setNearbyQuery] = useState<string>('');
   const [sortKey, setSortKey] = useState<FactionSortKey>('influence');
   const [sortAsc, setSortAsc] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -92,32 +99,44 @@ export function SystemInspector({
   }
 
   const address = detail.system.system_address;
+  const nearbyCacheKey = `${address}:${nearbyRadius}:${nearbyFactionId || 'ctrl'}`;
 
   useEffect(() => {
     setTab('overview');
     setNearbySystems([]);
-    setNearbyLoadedFor(null);
+    setNearbyLoadedKey(null);
+    setNearbyRadius(20);
+    setNearbyFactionId('');
+    setNearbyStatus('all');
+    setNearbyAllegiance('');
+    setNearbyQuery('');
   }, [address]);
 
-  // Lazy-load nearby 20 Ly systems only when the Nearby tab is opened
+  // Lazy-load nearby systems when the Expansion tab is opened or radius/faction changes
   useEffect(() => {
-    if (tab !== 'nearby' || nearbyLoadedFor === address) return;
-    const cached = nearbyCache.get(address);
+    if (tab !== 'nearby' || nearbyLoadedKey === nearbyCacheKey) return;
+    const cached = nearbyCache.get(nearbyCacheKey);
     if (cached && Date.now() < cached.expiresAt) {
       setNearbySystems(cached.data);
-      setNearbyLoadedFor(address);
+      setNearbyLoadedKey(nearbyCacheKey);
       return;
     }
 
     const controller = new AbortController();
     setNearbyLoading(true);
-    fetch(`/api/systems/${address}/nearby?radius=20&limit=25`, { signal: controller.signal })
+    const params = new URLSearchParams({
+      radius: String(nearbyRadius),
+      limit: nearbyRadius > 20 ? '80' : '50',
+    });
+    if (nearbyFactionId) params.set('factionId', nearbyFactionId);
+
+    fetch(`/api/systems/${address}/nearby?${params.toString()}`, { signal: controller.signal })
       .then((res) => (res.ok ? (res.json() as Promise<{ data: NearbySystem[] }>) : { data: [] }))
       .then((json) => {
         setNearbySystems(json.data);
-        setNearbyLoadedFor(address);
+        setNearbyLoadedKey(nearbyCacheKey);
         if (nearbyCache.size > 40) nearbyCache.clear();
-        nearbyCache.set(address, { data: json.data, expiresAt: Date.now() + 30000 });
+        nearbyCache.set(nearbyCacheKey, { data: json.data, expiresAt: Date.now() + 30000 });
       })
       .catch(() => {
         // Ignore abort/network errors
@@ -125,7 +144,54 @@ export function SystemInspector({
       .finally(() => setNearbyLoading(false));
 
     return () => controller.abort();
-  }, [tab, address, nearbyLoadedFor]);
+  }, [tab, address, nearbyRadius, nearbyFactionId, nearbyCacheKey, nearbyLoadedKey]);
+
+  const nearbyCounts = useMemo(() => {
+    let open = 0;
+    let full = 0;
+    let present = 0;
+    for (const ns of nearbySystems) {
+      if (ns.controller_present) present += 1;
+      else if (ns.faction_count < 7) open += 1;
+      else full += 1;
+    }
+    return { all: nearbySystems.length, open, full, present };
+  }, [nearbySystems]);
+
+  const nearbyAllegiances = useMemo(() => {
+    const set = new Set<string>();
+    for (const ns of nearbySystems) {
+      if (ns.allegiance) set.add(ns.allegiance);
+    }
+    return [...set].sort((a, b) => a.localeCompare(b));
+  }, [nearbySystems]);
+
+  const filteredNearby = useMemo(() => {
+    const q = nearbyQuery.trim().toLowerCase();
+    return nearbySystems.filter((ns) => {
+      if (nearbyStatus === 'open' && !(ns.faction_count < 7 && !ns.controller_present)) {
+        return false;
+      }
+      if (nearbyStatus === 'full' && !(ns.faction_count >= 7 && !ns.controller_present)) {
+        return false;
+      }
+      if (nearbyStatus === 'present' && !ns.controller_present) {
+        return false;
+      }
+      if (nearbyAllegiance && (ns.allegiance ?? '') !== nearbyAllegiance) {
+        return false;
+      }
+      if (q) {
+        const nameMatch = ns.name.toLowerCase().includes(q);
+        const facMatch = (ns.controlling_faction ?? '').toLowerCase().includes(q);
+        if (!nameMatch && !facMatch) return false;
+      }
+      return true;
+    });
+  }, [nearbySystems, nearbyStatus, nearbyAllegiance, nearbyQuery]);
+
+  const hasNearbyFilters =
+    nearbyStatus !== 'all' || nearbyAllegiance !== '' || nearbyQuery.trim() !== '';
 
   const alerts = useMemo(
     () => getSystemBgsAlerts(detail.factions, detail.system.updated_at, latestTick),
@@ -316,8 +382,8 @@ export function SystemInspector({
           onClick={() => setTab('nearby')}
         >
           <Radar size={15} strokeWidth={1.75} aria-hidden="true" />
-          <span>Expansion 20 Ly</span>
-          {nearbyLoadedFor === address ? (
+          <span>Expansion {nearbyRadius} Ly</span>
+          {nearbyLoadedKey === nearbyCacheKey ? (
             <span className="tab-count">{nearbySystems.length}</span>
           ) : null}
         </button>
@@ -503,6 +569,119 @@ export function SystemInspector({
 
       {tab === 'nearby' ? (
         <div className="inspector-card" style={{ padding: 0, overflow: 'hidden' }}>
+          <div className="expansion-toolbar">
+            <div className="expansion-toolbar-row">
+              <div className="expansion-pills" role="tablist" aria-label="Expansion target status">
+                <button
+                  type="button"
+                  role="tab"
+                  className="seg-btn"
+                  aria-selected={nearbyStatus === 'all'}
+                  onClick={() => setNearbyStatus('all')}
+                >
+                  All ({nearbyCounts.all})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  className="seg-btn"
+                  aria-selected={nearbyStatus === 'open'}
+                  onClick={() => setNearbyStatus('open')}
+                >
+                  Open targets ({nearbyCounts.open})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  className="seg-btn"
+                  aria-selected={nearbyStatus === 'full'}
+                  onClick={() => setNearbyStatus('full')}
+                >
+                  Full 7/7 ({nearbyCounts.full})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  className="seg-btn"
+                  aria-selected={nearbyStatus === 'present'}
+                  onClick={() => setNearbyStatus('present')}
+                >
+                  Present ({nearbyCounts.present})
+                </button>
+              </div>
+
+              <div className="expansion-controls">
+                <select
+                  aria-label="Expansion radius"
+                  className="expansion-select"
+                  value={nearbyRadius}
+                  onChange={(e) => setNearbyRadius(Number(e.target.value) as ExpansionRadius)}
+                >
+                  <option value={20}>20 Ly (Standard)</option>
+                  <option value={30}>30 Ly (Investment)</option>
+                  <option value={40}>40 Ly (Extended)</option>
+                </select>
+
+                {detail.factions.length > 1 ? (
+                  <select
+                    aria-label="Expanding faction"
+                    className="expansion-select"
+                    value={nearbyFactionId}
+                    onChange={(e) => setNearbyFactionId(e.target.value)}
+                  >
+                    <option value="">
+                      Controlling ({detail.system.controlling_faction ?? 'None'})
+                    </option>
+                    {detail.factions.map((f) => (
+                      <option key={f.faction_id} value={String(f.faction_id)}>
+                        {f.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="expansion-controls">
+              <input
+                type="search"
+                className="expansion-search"
+                placeholder="Filter by system or controlling faction..."
+                aria-label="Filter nearby systems"
+                value={nearbyQuery}
+                onChange={(e) => setNearbyQuery(e.target.value)}
+              />
+
+              <select
+                aria-label="Filter by allegiance"
+                className="expansion-select"
+                value={nearbyAllegiance}
+                onChange={(e) => setNearbyAllegiance(e.target.value)}
+              >
+                <option value="">All allegiances</option>
+                {nearbyAllegiances.map((al) => (
+                  <option key={al} value={al}>
+                    {al}
+                  </option>
+                ))}
+              </select>
+
+              {hasNearbyFilters ? (
+                <button
+                  type="button"
+                  className="banner-btn"
+                  onClick={() => {
+                    setNearbyStatus('all');
+                    setNearbyAllegiance('');
+                    setNearbyQuery('');
+                  }}
+                >
+                  Reset
+                </button>
+              ) : null}
+            </div>
+          </div>
+
           {nearbyLoading ? (
             <div style={{ padding: '20px' }}>
               <div className="skeleton-stack">
@@ -515,8 +694,25 @@ export function SystemInspector({
             <div className="detail-empty" style={{ minBlockSize: '220px' }}>
               <Radar size={24} strokeWidth={1.5} aria-hidden="true" />
               <p style={{ margin: 0 }}>
-                No other populated systems recorded within 20 Ly of {detail.system.name}.
+                No other populated systems recorded within {nearbyRadius} Ly of {detail.system.name}.
               </p>
+            </div>
+          ) : filteredNearby.length === 0 ? (
+            <div className="detail-empty" style={{ minBlockSize: '200px' }}>
+              <Radar size={24} strokeWidth={1.5} aria-hidden="true" />
+              <p style={{ margin: 0 }}>No nearby systems match the active expansion filters.</p>
+              <button
+                type="button"
+                className="banner-btn"
+                style={{ marginBlockStart: '8px' }}
+                onClick={() => {
+                  setNearbyStatus('all');
+                  setNearbyAllegiance('');
+                  setNearbyQuery('');
+                }}
+              >
+                Reset filters
+              </button>
             </div>
           ) : (
             <div
@@ -528,7 +724,9 @@ export function SystemInspector({
             >
               <table className="nearby-table spacious-table">
                 <caption id="nearby-systems-caption">
-                  Populated systems within 20 Ly expansion range ({nearbySystems.length})
+                  {hasNearbyFilters
+                    ? `Showing ${filteredNearby.length} of ${nearbySystems.length} populated systems within ${nearbyRadius} Ly`
+                    : `Populated systems within ${nearbyRadius} Ly expansion range (${nearbySystems.length})`}
                 </caption>
                 <thead>
                   <tr>
@@ -541,7 +739,7 @@ export function SystemInspector({
                   </tr>
                 </thead>
                 <tbody>
-                  {nearbySystems.map((ns) => {
+                  {filteredNearby.map((ns) => {
                     const openSlot = ns.faction_count < 7 && !ns.controller_present;
                     return (
                       <tr key={ns.system_address}>
@@ -570,7 +768,9 @@ export function SystemInspector({
                               <span className="sub-state-tag">Present</span>
                             ) : openSlot ? (
                               <span className="sub-state-tag">Open target</span>
-                            ) : null}
+                            ) : (
+                              <span className="sub-state-tag">Invasion</span>
+                            )}
                           </div>
                         </td>
                         <td>{ns.controlling_faction ?? '—'}</td>

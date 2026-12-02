@@ -1043,6 +1043,62 @@ body {
   border: 1px solid rgb(91 156 246 / 0.28);
 }
 
+/* Expansion toolbar */
+.expansion-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.expansion-toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.expansion-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.expansion-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.expansion-select,
+.expansion-search {
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.82rem;
+}
+
+.expansion-search {
+  min-inline-size: 170px;
+  flex: 1 1 170px;
+}
+
+.expansion-select option {
+  background: var(--surface);
+  color: var(--text);
+}
+
 /* Chart */
 .chart-box {
   border: 1px solid var(--border);
