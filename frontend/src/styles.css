@@ -2567,6 +2567,39 @@ tbody tr:last-child td {
   white-space: nowrap;
 }
 
+.api-ai-kit {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 16px 18px;
+  margin-block-end: 20px;
+  display: grid;
+  gap: 12px;
+}
+
+.api-ai-kit-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.api-ai-kit-title {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.api-ai-kit-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
 /* Commodity Trading & Station Market UI */
 .trade-form-grid {
   display: grid;

@@ -301,6 +301,56 @@ export function buildOpenApiSpec(baseUrl) {
           responses: { 200: { description: 'Top profitable trade routes.' } },
         },
       },
+      '/api/carriers': {
+        get: {
+          tags: ['Fleet Carriers'],
+          summary: 'Search and filter live EDDN Fleet Carriers',
+          parameters: [
+            { name: 'q', in: 'query', schema: { type: 'string' }, description: 'Carrier callsign/name or system name substring.' },
+            { name: 'near', in: 'query', schema: { type: 'string' }, description: 'Reference system name for 3D Ly distance search (e.g. Sol).' },
+            { name: 'radius', in: 'query', schema: { type: 'number', minimum: 1, maximum: 500, default: 60 }, description: 'Search radius in light-years when near is provided.' },
+            { name: 'commodity', in: 'query', schema: { type: 'string' }, description: 'Filter carriers actively buying or selling this commodity (symbol or name).' },
+            { name: 'hasMarket', in: 'query', schema: { type: 'boolean', default: false }, description: 'Only return carriers with active commodity stock or demand.' },
+            { name: 'verified', in: 'query', schema: { type: 'boolean', default: false }, description: 'Only return EDDN-verified Fleet Carriers.' },
+            { name: 'sort', in: 'query', schema: { type: 'string', enum: ['updated', 'items', 'distance', 'name'] }, description: 'Sort order (defaults to distance when near is set, otherwise updated).' },
+            { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 25 } },
+            { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, default: 0 } },
+          ],
+          responses: { 200: { description: 'Paginated list of Fleet Carriers with system coordinates, market item counts, and verification status.' } },
+        },
+      },
+      '/api/carriers/{id}': {
+        get: {
+          tags: ['Fleet Carriers'],
+          summary: 'Fleet Carrier profile, live commodity market, and active promotions',
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              schema: { type: 'string' },
+              description: '64-bit MarketID string or Fleet Carrier callsign (e.g. K4V-91B).',
+            },
+          ],
+          responses: {
+            200: { description: 'Fleet Carrier metadata, live EDDN market board, and active promoted hauling orders.' },
+            404: { description: 'Fleet Carrier not found.' },
+          },
+        },
+      },
+      '/api/promotions': {
+        get: {
+          tags: ['Fleet Carriers'],
+          summary: 'Active promoted Fleet Carrier loading & unloading orders',
+          parameters: [
+            { name: 'order_type', in: 'query', schema: { type: 'string', enum: ['loading', 'unloading'] }, description: 'Filter by loading (carrier buying) or unloading (carrier selling).' },
+            { name: 'commodity', in: 'query', schema: { type: 'string' }, description: 'Filter by commodity symbol or name.' },
+            { name: 'verified', in: 'query', schema: { type: 'boolean', default: false }, description: 'Only return orders from EDDN-verified carrier owners.' },
+            { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 24 } },
+          ],
+          responses: { 200: { description: 'List of active promoted carrier orders enriched with live EDDN prices and quantities.' } },
+        },
+      },
     },
   };
 }

@@ -81,6 +81,50 @@ app.get('/api/openapi.json', (req, res) => {
   res.json(buildOpenApiSpec(`${proto}://${host}`));
 });
 
+app.get('/api/llms.txt', (req, res) => {
+  const proto = req.get('x-forwarded-proto') || req.protocol || 'https';
+  const host = req.get('host') || `localhost:${PORT}`;
+  const baseUrl = `${proto}://${host}`;
+  setPublicCache(res, 300, 600);
+  res.type('text/plain; charset=utf-8').send(`# Ornis Elite Dangerous BGS & Fleet Carrier API
+Base URL: ${baseUrl}
+OpenAPI Spec: ${baseUrl}/api/openapi.json
+Auth: None required for public read-only GET endpoints
+Rate Limit: 120 req/min per IP (check X-RateLimit-Remaining and Retry-After on HTTP 429)
+
+## Critical Rules for AI Coding Assistants
+- Always treat \`system_address\` and \`market_id\` as strings (64-bit Elite Dangerous integers lose precision in JS Number).
+- Influence values are decimals in [0, 1] (multiply by 100 for percentages).
+- Timestamps are ISO-8601 UTC strings.
+- On Fleet Carrier markets: \`sell_price > 0\` + \`demand > 0\` means the carrier is BUYING (loading order); \`buy_price > 0\` + \`stock > 0\` means the carrier is SELLING (unloading order).
+
+## Fleet Carrier Endpoints
+- GET /api/carriers?q=&near=&radius=60&commodity=&hasMarket=true&verified=false&sort=updated&limit=25&offset=0
+  Search & filter live EDDN Fleet Carriers by callsign, system, 3D Ly radius, commodity, market activity, or owner verification.
+- GET /api/carriers/:id
+  Get a single Fleet Carrier's location, verification status, live commodity market, and active promotions. Accepts 64-bit market_id or callsign (e.g. K4V-91B).
+- GET /api/promotions?order_type=&commodity=&verified=&limit=24
+  List active Fleet Carrier loading/unloading promotions enriched with live EDDN prices, stock, and demand.
+- GET /api/stations/:marketId/market
+  Full live commodity market board for any station or Fleet Carrier.
+
+## Core BGS & Trade Endpoints
+- GET /api/stats — galaxy counts & latest confirmed UTC tick
+- GET /api/ticks?limit=14 — recent daily BGS ticks
+- GET /api/systems?q=&state=&near=&radius=30&sort=updated&limit=25&offset=0
+- GET /api/systems/:address — full system telemetry, factions, conflicts, stations, 30d history
+- GET /api/systems/:address/nearby?radius=20&limit=20 — nearby expansion targets
+- GET /api/factions?q=&sort=systems&limit=25&offset=0
+- GET /api/factions/:id — faction summary, presence, conflicts
+- GET /api/factions/:id/history?days=30
+- GET /api/conflicts?q=&type=&status=&limit=30&offset=0
+- GET /api/watchlist?systems=&factions= — batch telemetry for up to 24 systems & 24 factions
+- GET /api/commodities?q=
+- GET /api/markets/best?commodity=&mode=buy&near=&radius=60&minPad=&minQty=1&includeCarriers=true&limit=25
+- GET /api/markets/routes?near=Sol&radius=50&maxHop=40&minPad=L&cargo=720&includeCarriers=true&limit=25
+`);
+});
+
 const listCache = new Map();
 function getCached(key) {
   const hit = listCache.get(key);
@@ -1456,7 +1500,176 @@ app.delete('/api/auth/account', requireAuth, async (req, res) => {
   }
 });
 
-// --- Fleet Carrier Search, Ownership Verification & Commodity Promotions ---
+// --- Fleet Carrier Public API, Search, Ownership Verification & Commodity Promotions ---
+
+app.get('/api/carriers', async (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const near = typeof req.query.near === 'string' ? req.query.near.trim() : '';
+  const commodity = typeof req.query.commodity === 'string' ? req.query.commodity.trim() : '';
+  const sort = typeof req.query.sort === 'string' ? req.query.sort.trim() : '';
+  const hasMarket = req.query.hasMarket === 'true' || req.query.hasMarket === '1';
+  const verifiedOnly = req.query.verified === 'true' || req.query.verified === '1';
+  const radius = Math.min(Math.max(Number(req.query.radius ?? 60) || 60, 1), 500);
+  const { limit, offset } = parsePagination(req.query, 25, 100);
+
+  const cacheKey =
+    !q && !near && !commodity && !hasMarket && !verifiedOnly && offset === 0
+      ? `carriers:default:${sort || 'updated'}:${limit}`
+      : null;
+  if (cacheKey) {
+    const cached = getCached(cacheKey);
+    if (cached) {
+      setPublicCache(res, 10, 15);
+      res.json(cached);
+      return;
+    }
+  }
+
+  try {
+    let origin = null;
+    if (near) {
+      const [originRows] = await pool.query(
+        'SELECT system_address, name, x, y, z FROM systems WHERE name = ? LIMIT 1',
+        [near]
+      );
+      if (originRows.length === 0) {
+        const [prefixRows] = await pool.query(
+          'SELECT system_address, name, x, y, z FROM systems WHERE name LIKE ? ORDER BY population DESC LIMIT 1',
+          [`${escapeLike(near)}%`]
+        );
+        origin = prefixRows[0] ?? null;
+      } else {
+        origin = originRows[0];
+      }
+
+      if (!origin) {
+        res.json({
+          data: [],
+          origin: null,
+          offset,
+          limit,
+          hasMore: false,
+          error: `Reference system "${near}" not found`,
+        });
+        return;
+      }
+    }
+
+    const where = ['st.is_carrier = 1'];
+    const params = [];
+    let selectDist = '';
+    let havingSql = '';
+
+    if (origin) {
+      selectDist =
+        ', ROUND(SQRT(POW(s.x - ?, 2) + POW(s.y - ?, 2) + POW(s.z - ?, 2)), 2) AS distance_ly';
+      params.push(origin.x, origin.y, origin.z);
+    }
+
+    if (q) {
+      where.push('(st.name LIKE ? OR s.name LIKE ?)');
+      const esc = `%${escapeLike(q)}%`;
+      params.push(esc, esc);
+    }
+
+    if (origin) {
+      where.push('s.x BETWEEN ? AND ? AND s.y BETWEEN ? AND ? AND s.z BETWEEN ? AND ?');
+      params.push(
+        origin.x - radius,
+        origin.x + radius,
+        origin.y - radius,
+        origin.y + radius,
+        origin.z - radius,
+        origin.z + radius
+      );
+      havingSql = 'HAVING distance_ly <= ?';
+    }
+
+    if (commodity) {
+      where.push(
+        `EXISTS (
+           SELECT 1
+           FROM station_markets smc
+           INNER JOIN commodities c ON c.id = smc.commodity_id
+           WHERE smc.market_id = st.market_id
+             AND (c.symbol = ? OR c.name LIKE ?)
+             AND (smc.stock > 0 OR smc.demand > 0)
+         )`
+      );
+      params.push(commodity.toLowerCase(), `%${escapeLike(commodity)}%`);
+    }
+
+    if (hasMarket) {
+      where.push(
+        'EXISTS (SELECT 1 FROM station_markets smm WHERE smm.market_id = st.market_id AND (smm.stock > 0 OR smm.demand > 0))'
+      );
+    }
+
+    if (verifiedOnly) {
+      where.push("cc.status = 'verified'");
+    }
+
+    let orderSql = origin ? 'ORDER BY distance_ly ASC, st.updated_at DESC' : 'ORDER BY st.updated_at DESC';
+    if (sort === 'items') orderSql = 'ORDER BY market_items DESC, st.updated_at DESC';
+    else if (sort === 'name') orderSql = 'ORDER BY st.name ASC';
+    else if (sort === 'updated') orderSql = 'ORDER BY st.updated_at DESC';
+    else if (sort === 'distance' && origin) orderSql = 'ORDER BY distance_ly ASC, st.updated_at DESC';
+
+    if (origin) params.push(radius);
+    params.push(limit + 1, offset);
+
+    const [rows] = await pool.query(
+      `SELECT st.market_id, st.name, st.max_pad_size, st.distance_ls, st.updated_at,
+              s.system_address, s.name AS system_name, s.x, s.y, s.z,
+              (cc.status = 'verified') AS verified,
+              (SELECT COUNT(*) FROM station_markets sm WHERE sm.market_id = st.market_id AND (sm.stock > 0 OR sm.demand > 0)) AS market_items,
+              (SELECT COUNT(*) FROM carrier_promotions cp WHERE cp.market_id = st.market_id AND cp.expires_at > UTC_TIMESTAMP()) AS active_promotions
+              ${selectDist}
+       FROM stations st
+       INNER JOIN systems s ON s.system_address = st.system_address
+       LEFT JOIN carrier_claims cc ON cc.market_id = st.market_id
+       WHERE ${where.join(' AND ')}
+       ${havingSql}
+       ${orderSql}
+       LIMIT ? OFFSET ?`,
+      params
+    );
+
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const payload = {
+      ...(origin
+        ? { origin: { system_address: String(origin.system_address), name: origin.name }, radius }
+        : {}),
+      offset,
+      limit,
+      hasMore,
+      data: pageRows.map((r) => ({
+        market_id: String(r.market_id),
+        name: r.name,
+        system_address: String(r.system_address),
+        system_name: r.system_name,
+        x: Number(r.x),
+        y: Number(r.y),
+        z: Number(r.z),
+        ...(r.distance_ly !== undefined ? { distance_ly: Number(r.distance_ly) } : {}),
+        distance_ls: r.distance_ls !== null ? Number(r.distance_ls) : null,
+        max_pad_size: r.max_pad_size || 'L',
+        market_items: Number(r.market_items ?? 0),
+        active_promotions: Number(r.active_promotions ?? 0),
+        verified: Boolean(Number(r.verified ?? 0)),
+        updated_at: r.updated_at,
+      })),
+    };
+
+    if (cacheKey) setCached(cacheKey, payload, 15000);
+    setPublicCache(res, 10, 15);
+    res.json(payload);
+  } catch (err) {
+    console.error('[API] /api/carriers error:', err.message);
+    res.status(500).json({ error: 'Failed to load Fleet Carriers' });
+  }
+});
 
 app.get('/api/carriers/search', async (req, res) => {
   const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
@@ -1496,6 +1709,94 @@ app.get('/api/carriers/search', async (req, res) => {
   } catch (err) {
     console.error('[API] /api/carriers/search error:', err.message);
     res.status(500).json({ error: 'Failed to search Fleet Carriers' });
+  }
+});
+
+app.get('/api/carriers/:id', async (req, res) => {
+  const id = String(req.params.id ?? '').trim();
+  if (!id || id.length > 64) {
+    res.status(400).json({ error: 'Valid carrier market_id or callsign is required' });
+    return;
+  }
+
+  try {
+    const isNumeric = /^\d+$/.test(id);
+    const [carrierRows] = await pool.query(
+      `SELECT st.market_id, st.name, st.station_type, st.max_pad_size, st.distance_ls, st.updated_at,
+              s.system_address, s.name AS system_name, s.x, s.y, s.z,
+              (cc.status = 'verified') AS verified
+       FROM stations st
+       INNER JOIN systems s ON s.system_address = st.system_address
+       LEFT JOIN carrier_claims cc ON cc.market_id = st.market_id
+       WHERE st.is_carrier = 1 AND ${isNumeric ? 'st.market_id = ?' : 'st.name = ?'}
+       ORDER BY st.updated_at DESC
+       LIMIT 1`,
+      [id]
+    );
+
+    if (carrierRows.length === 0) {
+      res.status(404).json({ error: 'Fleet Carrier not found' });
+      return;
+    }
+
+    const c = carrierRows[0];
+    const [marketRows, promoRows] = await Promise.all([
+      pool.query(
+        `SELECT sm.commodity_id, c.symbol, c.name, sm.buy_price, sm.sell_price, sm.stock, sm.demand, sm.updated_at
+         FROM station_markets sm
+         INNER JOIN commodities c ON c.id = sm.commodity_id
+         WHERE sm.market_id = ?
+           AND (sm.stock > 0 OR sm.demand > 0)
+         ORDER BY c.name ASC`,
+        [c.market_id]
+      ),
+      pool.query(
+        `SELECT cp.id, u.username, cp.commodity_id, c.symbol AS commodity_symbol, c.name AS commodity_name,
+                cp.order_type, cp.note, cp.expires_at, cp.created_at
+         FROM carrier_promotions cp
+         INNER JOIN users u ON u.id = cp.user_id
+         INNER JOIN commodities c ON c.id = cp.commodity_id
+         WHERE cp.market_id = ? AND cp.expires_at > UTC_TIMESTAMP()
+         ORDER BY cp.created_at DESC`,
+        [c.market_id]
+      ),
+    ]);
+
+    setPublicCache(res, 10, 15);
+    res.json({
+      carrier: {
+        market_id: String(c.market_id),
+        name: c.name,
+        station_type: c.station_type || 'FleetCarrier',
+        system_address: String(c.system_address),
+        system_name: c.system_name,
+        x: Number(c.x),
+        y: Number(c.y),
+        z: Number(c.z),
+        distance_ls: c.distance_ls !== null ? Number(c.distance_ls) : null,
+        max_pad_size: c.max_pad_size || 'L',
+        verified: Boolean(Number(c.verified ?? 0)),
+        updated_at: c.updated_at,
+      },
+      market: marketRows[0].map((m) => ({
+        commodity_id: Number(m.commodity_id),
+        symbol: m.symbol,
+        name: m.name,
+        buy_price: Number(m.buy_price ?? 0),
+        sell_price: Number(m.sell_price ?? 0),
+        stock: Number(m.stock ?? 0),
+        demand: Number(m.demand ?? 0),
+        updated_at: m.updated_at,
+      })),
+      promotions: promoRows[0].map((p) => ({
+        ...p,
+        id: Number(p.id),
+        commodity_id: Number(p.commodity_id),
+      })),
+    });
+  } catch (err) {
+    console.error('[API] /api/carriers/:id error:', err.message);
+    res.status(500).json({ error: 'Failed to load Fleet Carrier details' });
   }
 });
 
@@ -1628,8 +1929,29 @@ app.post('/api/carriers/verify', requireAuth, async (req, res) => {
   }
 });
 
-app.get('/api/promotions', async (_req, res) => {
+app.get('/api/promotions', async (req, res) => {
+  const orderType = typeof req.query.order_type === 'string' ? req.query.order_type.trim() : '';
+  const commodity = typeof req.query.commodity === 'string' ? req.query.commodity.trim() : '';
+  const verifiedOnly = req.query.verified === 'true' || req.query.verified === '1';
+  const limit = Math.min(Math.max(Number(req.query.limit ?? 24) || 24, 1), 100);
+
   try {
+    const where = ['cp.expires_at > UTC_TIMESTAMP()'];
+    const params = [];
+
+    if (orderType === 'loading' || orderType === 'unloading') {
+      where.push('cp.order_type = ?');
+      params.push(orderType);
+    }
+    if (commodity) {
+      where.push('(c.symbol = ? OR c.name LIKE ?)');
+      params.push(commodity.toLowerCase(), `%${escapeLike(commodity)}%`);
+    }
+    if (verifiedOnly) {
+      where.push("(cc.status = 'verified' AND cc.user_id = cp.user_id)");
+    }
+    params.push(limit);
+
     const [rows] = await pool.query(
       `SELECT cp.id, cp.user_id, u.username, cp.market_id, cp.commodity_id,
               cp.order_type, cp.note, cp.expires_at, cp.created_at,
@@ -1645,9 +1967,10 @@ app.get('/api/promotions', async (_req, res) => {
        INNER JOIN commodities c ON c.id = cp.commodity_id
        LEFT JOIN station_markets sm ON sm.market_id = cp.market_id AND sm.commodity_id = cp.commodity_id
        LEFT JOIN carrier_claims cc ON cc.market_id = cp.market_id
-       WHERE cp.expires_at > UTC_TIMESTAMP()
+       WHERE ${where.join(' AND ')}
        ORDER BY owner_verified DESC, cp.created_at DESC
-       LIMIT 24`
+       LIMIT ?`,
+      params
     );
 
     setPublicCache(res, 10, 15);
@@ -1656,6 +1979,8 @@ app.get('/api/promotions', async (_req, res) => {
         ...r,
         id: Number(r.id),
         user_id: Number(r.user_id),
+        market_id: String(r.market_id),
+        system_address: String(r.system_address),
         commodity_id: Number(r.commodity_id),
         buy_price: Number(r.buy_price ?? 0),
         sell_price: Number(r.sell_price ?? 0),

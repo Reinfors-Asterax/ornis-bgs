@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react';
-import { Check, Copy, ExternalLink, Play, RotateCcw } from 'lucide-react';
+import { Check, Copy, ExternalLink, Play, RotateCcw, Sparkles } from 'lucide-react';
 
-type SnippetLang = 'curl' | 'js' | 'python';
+type SnippetLang = 'curl' | 'js' | 'python' | 'prompt';
 type ResponseTab = 'live' | 'schema';
+type AiPresetId = 'carrier-board' | 'discord-bot' | 'squadron-dashboard' | 'general-client';
+type AiStackId = 'react-ts' | 'node' | 'python' | 'vanilla-js';
 
 interface ParamSpec {
   name: string;
@@ -17,7 +19,13 @@ interface ParamSpec {
 
 interface EndpointSpec {
   id: string;
-  group: 'Galaxy & Ticks' | 'Systems' | 'Factions' | 'Trade' | 'Conflicts & Squadron';
+  group:
+    | 'Galaxy & Ticks'
+    | 'Systems'
+    | 'Factions'
+    | 'Fleet Carriers'
+    | 'Trade'
+    | 'Conflicts & Squadron';
   method: 'GET';
   path: string;
   title: string;
@@ -705,6 +713,227 @@ const ENDPOINTS: EndpointSpec[] = [
 }`,
   },
   {
+    id: 'carriers-list',
+    group: 'Fleet Carriers',
+    method: 'GET',
+    path: '/api/carriers',
+    title: 'Search Fleet Carriers',
+    description:
+      'Search and filter live EDDN Fleet Carriers by callsign, system, 3D light-year radius, traded commodity, market activity, or owner verification.',
+    params: [
+      {
+        name: 'q',
+        in: 'query',
+        type: 'string',
+        placeholder: 'e.g. K4V-91B or Sol',
+        description: 'Callsign or current system name substring.',
+      },
+      {
+        name: 'near',
+        in: 'query',
+        type: 'string',
+        defaultValue: 'Sol',
+        placeholder: 'e.g. Sol',
+        description: 'Reference system name for 3D light-year search.',
+      },
+      {
+        name: 'radius',
+        in: 'query',
+        type: 'number (1–500)',
+        defaultValue: '60',
+        placeholder: '60',
+        description: 'Search radius in light-years when "near" is set.',
+      },
+      {
+        name: 'commodity',
+        in: 'query',
+        type: 'string',
+        placeholder: 'e.g. Gold or tritium',
+        description: 'Only carriers actively buying or selling this commodity.',
+      },
+      {
+        name: 'hasMarket',
+        in: 'query',
+        type: 'boolean',
+        defaultValue: 'true',
+        options: ['', 'true', 'false'],
+        description: 'Only return carriers with active commodity stock or demand.',
+      },
+      {
+        name: 'verified',
+        in: 'query',
+        type: 'boolean',
+        options: ['', 'true', 'false'],
+        description: 'Only return EDDN-verified Fleet Carriers.',
+      },
+      {
+        name: 'sort',
+        in: 'query',
+        type: 'enum',
+        options: ['', 'updated', 'items', 'distance', 'name'],
+        description: 'Sort order (defaults to distance when "near" is set).',
+      },
+      {
+        name: 'limit',
+        in: 'query',
+        type: 'integer (1–100)',
+        defaultValue: '10',
+        placeholder: '25',
+        description: 'Results per page.',
+      },
+      {
+        name: 'offset',
+        in: 'query',
+        type: 'integer (0+)',
+        placeholder: '0',
+        description: 'Pagination offset.',
+      },
+    ],
+    exampleResponse: `{
+  "origin": { "system_address": "10477373803", "name": "Sol" },
+  "radius": 60,
+  "offset": 0,
+  "limit": 10,
+  "hasMore": true,
+  "data": [
+    {
+      "market_id": "3705689344",
+      "name": "K4V-91B",
+      "system_address": "3657265287866",
+      "system_name": "Alpha Centauri",
+      "distance_ly": 4.38,
+      "distance_ls": 12.4,
+      "max_pad_size": "L",
+      "market_items": 8,
+      "active_promotions": 1,
+      "verified": true,
+      "updated_at": "2026-12-01T18:10:00.000Z"
+    }
+  ]
+}`,
+  },
+  {
+    id: 'carrier-detail',
+    group: 'Fleet Carriers',
+    method: 'GET',
+    path: '/api/carriers/:id',
+    title: 'Carrier Profile & Market',
+    description:
+      'Fetch a single Fleet Carrier’s location, coordinates, owner verification status, live EDDN commodity market, and active hauling promotions.',
+    params: [
+      {
+        name: 'id',
+        in: 'path',
+        type: 'string (market_id or callsign)',
+        required: true,
+        defaultValue: 'K4V-91B',
+        placeholder: 'K4V-91B or 3705689344',
+        description: '64-bit MarketID string or Fleet Carrier callsign.',
+      },
+    ],
+    exampleResponse: `{
+  "carrier": {
+    "market_id": "3705689344",
+    "name": "K4V-91B",
+    "station_type": "FleetCarrier",
+    "system_address": "3657265287866",
+    "system_name": "Alpha Centauri",
+    "x": 3.03125,
+    "y": -0.09375,
+    "z": 3.15625,
+    "distance_ls": 12.4,
+    "max_pad_size": "L",
+    "verified": true,
+    "updated_at": "2026-12-01T18:10:00.000Z"
+  },
+  "market": [
+    {
+      "commodity_id": 18,
+      "symbol": "tritium",
+      "name": "Tritium",
+      "buy_price": 0,
+      "sell_price": 62000,
+      "stock": 0,
+      "demand": 15000,
+      "updated_at": "2026-12-01T18:10:00.000Z"
+    }
+  ],
+  "promotions": [
+    {
+      "id": 7,
+      "username": "CMDR_Orion",
+      "commodity_symbol": "tritium",
+      "commodity_name": "Tritium",
+      "order_type": "loading",
+      "note": "Parked 12 Ls from station, 15k/t profit.",
+      "expires_at": "2026-12-02T18:10:00.000Z"
+    }
+  ]
+}`,
+  },
+  {
+    id: 'carrier-promotions',
+    group: 'Fleet Carriers',
+    method: 'GET',
+    path: '/api/promotions',
+    title: 'Promoted Carrier Orders',
+    description:
+      'Active Fleet Carrier loading (buying) and unloading (selling) orders enriched with live EDDN prices, stock/demand, and owner verification badges.',
+    params: [
+      {
+        name: 'order_type',
+        in: 'query',
+        type: 'enum',
+        options: ['', 'loading', 'unloading'],
+        description: 'Filter by loading (carrier buying) or unloading (carrier selling).',
+      },
+      {
+        name: 'commodity',
+        in: 'query',
+        type: 'string',
+        placeholder: 'e.g. Tritium',
+        description: 'Filter by commodity name or symbol.',
+      },
+      {
+        name: 'verified',
+        in: 'query',
+        type: 'boolean',
+        options: ['', 'true', 'false'],
+        description: 'Only orders from EDDN-verified carrier owners.',
+      },
+      {
+        name: 'limit',
+        in: 'query',
+        type: 'integer (1–100)',
+        defaultValue: '24',
+        placeholder: '24',
+        description: 'Maximum promotions to return.',
+      },
+    ],
+    exampleResponse: `{
+  "data": [
+    {
+      "id": 7,
+      "username": "CMDR_Orion",
+      "market_id": "3705689344",
+      "carrier_name": "K4V-91B",
+      "system_address": "3657265287866",
+      "system_name": "Alpha Centauri",
+      "commodity_symbol": "tritium",
+      "commodity_name": "Tritium",
+      "order_type": "loading",
+      "buy_price": 0,
+      "sell_price": 62000,
+      "stock": 0,
+      "demand": 15000,
+      "owner_verified": 1,
+      "note": "Parked 12 Ls from station, 15k/t profit.",
+      "expires_at": "2026-12-02T18:10:00.000Z"
+    }
+  ]
+}`,
+  },
+  {
     id: 'station-market',
     group: 'Trade',
     method: 'GET',
@@ -735,9 +964,97 @@ const GROUPS: EndpointSpec['group'][] = [
   'Galaxy & Ticks',
   'Systems',
   'Factions',
+  'Fleet Carriers',
   'Trade',
   'Conflicts & Squadron',
 ];
+
+const AI_PRESETS: { id: AiPresetId; label: string; summary: string }[] = [
+  {
+    id: 'carrier-board',
+    label: 'Fleet Carrier Tracker & Hauling Board',
+    summary: 'Live carrier search, 3D radius filter, carrier market board, and loading/unloading orders.',
+  },
+  {
+    id: 'discord-bot',
+    label: 'Discord Carrier & BGS Bot',
+    summary: 'Slash commands for /carrier, /hauling, /system, and /tick with rate-limit-safe embeds.',
+  },
+  {
+    id: 'squadron-dashboard',
+    label: 'Squadron BGS + Carrier Dashboard',
+    summary: 'Watchlist of squadron systems, factions, conflicts, and nearby Fleet Carriers.',
+  },
+  {
+    id: 'general-client',
+    label: 'Typed API Client & SDK',
+    summary: 'Reusable client wrapper with TypeScript/Python models, retry on 429, and 64-bit string IDs.',
+  },
+];
+
+const AI_STACKS: { id: AiStackId; label: string }[] = [
+  { id: 'react-ts', label: 'React + TypeScript' },
+  { id: 'node', label: 'Node.js' },
+  { id: 'python', label: 'Python' },
+  { id: 'vanilla-js', label: 'Vanilla JS / HTML' },
+];
+
+function buildAiMasterPrompt(origin: string, preset: AiPresetId, stack: AiStackId): string {
+  const stackName = AI_STACKS.find((s) => s.id === stack)?.label ?? 'TypeScript';
+  const goals: Record<AiPresetId, string> = {
+    'carrier-board': `Build a live Elite Dangerous Fleet Carrier Tracker & Hauling Board in ${stackName}:
+1. Search & filter Fleet Carriers using GET /api/carriers (support callsign/system search, "near" + "radius" Ly filter, commodity filter, hasMarket, and verified toggle).
+2. Clicking a carrier opens its profile & live EDDN market via GET /api/carriers/:id, separating Loading orders (sell_price > 0 & demand > 0) from Unloading orders (buy_price > 0 & stock > 0).
+3. Include a Promoted Hauling Orders feed from GET /api/promotions with loading/unloading filter and verified owner badges.`,
+    'discord-bot': `Build a Discord bot in ${stackName} that integrates with the Ornis Elite Dangerous BGS & Fleet Carrier API:
+1. /carrier <callsign_or_market_id> -> calls GET /api/carriers/:id and replies with an embed showing current system, distance_ls, verified status, and top active buy/sell commodities.
+2. /carriers-near <system> [radius] [commodity] -> calls GET /api/carriers?near=...&hasMarket=true.
+3. /hauling [loading|unloading] [commodity] -> calls GET /api/promotions and lists active carrier loading/unloading orders with live Cr/t and tonnage.
+4. /tick -> calls GET /api/ticks?limit=1 to report the latest confirmed UTC BGS tick.`,
+    'squadron-dashboard': `Build a Squadron BGS & Fleet Carrier Dashboard in ${stackName}:
+1. Poll GET /api/watchlist?systems=...&factions=... for tracked squadron systems and minor factions, plus GET /api/stats for the latest UTC tick.
+2. Show nearby Fleet Carriers around the squadron home system using GET /api/carriers?near=<home>&radius=60&hasMarket=true.
+3. Display active carrier promotions from GET /api/promotions and allow inspecting any carrier via GET /api/carriers/:id.`,
+    'general-client': `Write a clean, production-ready Ornis API client in ${stackName} covering the Fleet Carrier & BGS endpoints:
+- getCarriers(params) -> GET /api/carriers
+- getCarrier(idOrCallsign) -> GET /api/carriers/:id
+- getCarrierPromotions(params) -> GET /api/promotions
+- getStationMarket(marketId) -> GET /api/stations/:marketId/market
+- getSystems(params) / getSystem(address) / getStats()
+Include typed models, request timeouts, and automatic backoff when HTTP 429 is returned.`,
+  };
+
+  return `You are helping me integrate the public Ornis Elite Dangerous BGS & Fleet Carrier API.
+
+## API Connection
+- Base URL: ${origin}
+- OpenAPI 3.0 Spec: ${origin}/api/openapi.json
+- AI-Friendly Reference: ${origin}/api/llms.txt
+- Authentication: None required for public GET endpoints (read-only JSON)
+- Rate Limit: 120 requests/minute per IP. Inspect \`X-RateLimit-Remaining\` and respect \`Retry-After\` on HTTP 429.
+
+## Critical Data Rules (Do Not Violate)
+1. Always keep \`system_address\` and \`market_id\` as strings — they are 64-bit Elite Dangerous integers and lose precision if parsed as JS numbers.
+2. On Fleet Carrier markets:
+   - \`sell_price > 0\` and \`demand > 0\` = Carrier is BUYING (hauler sells to carrier / Loading order).
+   - \`buy_price > 0\` and \`stock > 0\` = Carrier is SELLING (hauler buys from carrier / Unloading order).
+3. BGS \`influence\` values are decimals in [0, 1] (multiply by 100 for percentages).
+4. All timestamps are ISO-8601 UTC strings.
+
+## Key Fleet Carrier Endpoints
+- GET ${origin}/api/carriers?q=&near=Sol&radius=60&commodity=&hasMarket=true&verified=false&sort=distance&limit=25&offset=0
+- GET ${origin}/api/carriers/:id (accepts 64-bit market_id or callsign like K4V-91B)
+- GET ${origin}/api/promotions?order_type=&commodity=&verified=&limit=24
+- GET ${origin}/api/stations/:marketId/market
+
+## Task
+${goals[preset]}
+
+## Implementation Requirements
+- Use async/await with proper error handling and request timeouts (e.g. 10s).
+- Handle empty results, 404s, and HTTP 429 rate-limit responses gracefully.
+- Keep code modular, readable, and ready to run without placeholder secrets.`;
+}
 
 function buildInitialParamState(): Record<string, Record<string, string>> {
   const out: Record<string, Record<string, string>> = {};
@@ -767,13 +1084,46 @@ function buildRequestPath(ep: EndpointSpec, values: Record<string, string>): str
   return qs ? `${path}?${qs}` : path;
 }
 
-function buildSnippet(lang: SnippetLang, origin: string, reqPath: string): string {
+function buildSnippet(
+  lang: SnippetLang,
+  origin: string,
+  reqPath: string,
+  ep: EndpointSpec
+): string {
   const url = `${origin}${reqPath}`;
   if (lang === 'curl') return `curl -s "${url}"`;
   if (lang === 'js') {
     return `const res = await fetch("${url}");\nif (!res.ok) throw new Error(\`HTTP \${res.status}\`);\nconst data = await res.json();`;
   }
-  return `import requests\n\nres = requests.get("${url}", timeout=10)\nres.raise_for_status()\ndata = res.json()`;
+  if (lang === 'python') {
+    return `import requests\n\nres = requests.get("${url}", timeout=10)\nres.raise_for_status()\ndata = res.json()`;
+  }
+  const paramLines =
+    ep.params.length > 0
+      ? ep.params
+          .map(
+            (p) =>
+              `- \`${p.name}\` (${p.in}, ${p.type}${p.required ? ', required' : ''}): ${p.description}`
+          )
+          .join('\n')
+      : '- None';
+  return `Implement an API integration for the Ornis Elite Dangerous endpoint below:
+
+- Endpoint: ${ep.method} ${ep.path}
+- Live Example URL: ${url}
+- Auth: None (public read-only JSON)
+- Rate Limit: 120 req/min (handle HTTP 429 using Retry-After header)
+- Summary: ${ep.description}
+
+Parameters:
+${paramLines}
+
+Important rules:
+- Treat \`system_address\` and \`market_id\` as strings (64-bit integers).
+- Add a 10s request timeout and graceful error handling for non-2xx responses.
+
+Expected JSON response shape:
+${ep.exampleResponse}`;
 }
 
 export function ApiDocsPage() {
@@ -787,6 +1137,10 @@ export function ApiDocsPage() {
   const [loading, setLoading] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [copiedAiKit, setCopiedAiKit] = useState(false);
+  const [aiKitOpen, setAiKitOpen] = useState(false);
+  const [aiPreset, setAiPreset] = useState<AiPresetId>('carrier-board');
+  const [aiStack, setAiStack] = useState<AiStackId>('react-ts');
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:4000';
   const activeEp = ENDPOINTS.find((e) => e.id === selectedId) ?? ENDPOINTS[0];
@@ -794,6 +1148,10 @@ export function ApiDocsPage() {
   const reqPath = useMemo(
     () => buildRequestPath(activeEp, activeValues),
     [activeEp, activeValues]
+  );
+  const aiMasterPrompt = useMemo(
+    () => buildAiMasterPrompt(origin, aiPreset, aiStack),
+    [origin, aiPreset, aiStack]
   );
   const result = results[activeEp.id];
 
@@ -850,15 +1208,18 @@ export function ApiDocsPage() {
     }
   }
 
-  async function copyText(text: string, which: 'code' | 'url') {
+  async function copyText(text: string, which: 'code' | 'url' | 'aikit') {
     try {
       await navigator.clipboard.writeText(text);
       if (which === 'code') {
         setCopiedCode(true);
         setTimeout(() => setCopiedCode(false), 1500);
-      } else {
+      } else if (which === 'url') {
         setCopiedUrl(true);
         setTimeout(() => setCopiedUrl(false), 1500);
+      } else {
+        setCopiedAiKit(true);
+        setTimeout(() => setCopiedAiKit(false), 1500);
       }
     } catch {
       // Clipboard unavailable
@@ -871,19 +1232,40 @@ export function ApiDocsPage() {
         <div>
           <h1 className="workspace-title">Developer API</h1>
           <p className="workspace-sub">
-            Public read-only JSON API for Discord bots, squadron dashboards, and overlays.
+            Public read-only JSON API for Fleet Carrier trackers, Discord bots, squadron dashboards,
+            and AI-assisted workflows.
           </p>
         </div>
-        <a
-          href="/api/openapi.json"
-          target="_blank"
-          rel="noreferrer"
-          className="btn btn-sm"
-          style={{ textDecoration: 'none' }}
-        >
-          <ExternalLink size={14} strokeWidth={1.75} aria-hidden="true" />
-          <span>OpenAPI 3.0 JSON</span>
-        </a>
+        <div style={{ display: 'inline-flex', flexWrap: 'wrap', gap: '8px' }}>
+          <button
+            type="button"
+            className={aiKitOpen ? 'btn btn-primary btn-sm' : 'btn btn-sm'}
+            onClick={() => setAiKitOpen((prev) => !prev)}
+          >
+            <Sparkles size={14} strokeWidth={1.75} aria-hidden="true" />
+            <span>{aiKitOpen ? 'Hide AI Prompt Kit' : 'AI Prompt Kit'}</span>
+          </button>
+          <a
+            href="/api/llms.txt"
+            target="_blank"
+            rel="noreferrer"
+            className="btn btn-sm"
+            style={{ textDecoration: 'none' }}
+          >
+            <ExternalLink size={14} strokeWidth={1.75} aria-hidden="true" />
+            <span>llms.txt</span>
+          </a>
+          <a
+            href="/api/openapi.json"
+            target="_blank"
+            rel="noreferrer"
+            className="btn btn-sm"
+            style={{ textDecoration: 'none' }}
+          >
+            <ExternalLink size={14} strokeWidth={1.75} aria-hidden="true" />
+            <span>OpenAPI 3.0 JSON</span>
+          </a>
+        </div>
       </div>
 
       {/* Quickstart & Conventions Strip */}
@@ -902,9 +1284,97 @@ export function ApiDocsPage() {
         </div>
         <div className="meta-cell">
           <span className="meta-cell-label">64-bit IDs</span>
-          <span className="meta-cell-val">Treat system_address as string</span>
+          <span className="meta-cell-val">Treat system_address &amp; market_id as string</span>
         </div>
       </div>
+
+      {/* AI Prompt Builder for Vibecoders & AI-Assisted Programmers */}
+      {aiKitOpen ? (
+        <section className="api-ai-kit" aria-label="AI Coding Assistant Prompt Kit">
+          <div className="api-ai-kit-head">
+            <div>
+              <h2 className="api-ai-kit-title">
+                <Sparkles size={15} strokeWidth={1.8} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                <span>AI Prompt Kit for Vibecoders &amp; AI-Assisted Developers</span>
+              </h2>
+              <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.84rem' }}>
+                Copy a structured prompt into Cursor, Claude, ChatGPT, Windsurf, or Copilot — with
+                exact Fleet Carrier &amp; BGS endpoints, 64-bit ID rules, and rate-limit handling.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => void copyText(aiMasterPrompt, 'aikit')}
+            >
+              {copiedAiKit ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+              <span>{copiedAiKit ? 'Prompt Copied' : 'Copy AI Prompt'}</span>
+            </button>
+          </div>
+
+          <div className="api-ai-kit-controls">
+            <label className="trade-field">
+              <span>What are you building?</span>
+              <select
+                className="api-param-input"
+                value={aiPreset}
+                onChange={(e) => setAiPreset(e.target.value as AiPresetId)}
+              >
+                {AI_PRESETS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="trade-field">
+              <span>Target stack</span>
+              <select
+                className="api-param-input"
+                value={aiStack}
+                onChange={(e) => setAiStack(e.target.value as AiStackId)}
+              >
+                {AI_STACKS.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <p className="muted" style={{ margin: 0, fontSize: '0.8rem' }}>
+            {AI_PRESETS.find((p) => p.id === aiPreset)?.summary}
+          </p>
+
+          <div className="code-shell">
+            <div className="code-shell-head">
+              <span className="mono" style={{ fontSize: '0.76rem', color: '#9ea6b5' }}>
+                prompt.md · paste directly into your AI assistant
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{
+                  background: 'transparent',
+                  color: '#e6ebf2',
+                  borderColor: 'rgb(255 255 255 / 0.15)',
+                  padding: '4px 9px',
+                  fontSize: '0.76rem',
+                }}
+                onClick={() => void copyText(aiMasterPrompt, 'aikit')}
+              >
+                {copiedAiKit ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                <span>{copiedAiKit ? 'Copied' : 'Copy'}</span>
+              </button>
+            </div>
+            <pre className="code-pre" style={{ maxBlockSize: '280px', whiteSpace: 'pre-wrap' }}>
+              {aiMasterPrompt}
+            </pre>
+          </div>
+        </section>
+      ) : null}
 
       <div className="api-layout">
         <aside className="api-sidebar" aria-label="API endpoints">
@@ -1053,8 +1523,8 @@ export function ApiDocsPage() {
           {/* Code Snippet */}
           <div className="code-shell">
             <div className="code-shell-head">
-              <div style={{ display: 'inline-flex', gap: '6px' }}>
-                {(['curl', 'js', 'python'] as const).map((item) => (
+              <div style={{ display: 'inline-flex', gap: '6px', flexWrap: 'wrap' }}>
+                {(['curl', 'js', 'python', 'prompt'] as const).map((item) => (
                   <button
                     key={item}
                     type="button"
@@ -1066,7 +1536,13 @@ export function ApiDocsPage() {
                     }}
                     onClick={() => setLang(item)}
                   >
-                    {item === 'curl' ? 'cURL' : item === 'js' ? 'JavaScript' : 'Python'}
+                    {item === 'curl'
+                      ? 'cURL'
+                      : item === 'js'
+                        ? 'JavaScript'
+                        : item === 'python'
+                          ? 'Python'
+                          : 'AI Prompt'}
                   </button>
                 ))}
               </div>
@@ -1080,13 +1556,18 @@ export function ApiDocsPage() {
                   padding: '4px 9px',
                   fontSize: '0.76rem',
                 }}
-                onClick={() => void copyText(buildSnippet(lang, origin, reqPath), 'code')}
+                onClick={() => void copyText(buildSnippet(lang, origin, reqPath, activeEp), 'code')}
               >
                 {copiedCode ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
                 <span>{copiedCode ? 'Copied' : 'Copy'}</span>
               </button>
             </div>
-            <pre className="code-pre">{buildSnippet(lang, origin, reqPath)}</pre>
+            <pre
+              className="code-pre"
+              style={lang === 'prompt' ? { whiteSpace: 'pre-wrap' } : undefined}
+            >
+              {buildSnippet(lang, origin, reqPath, activeEp)}
+            </pre>
           </div>
 
           {/* Example Schema & Live Response */}
