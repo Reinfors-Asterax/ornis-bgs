@@ -317,7 +317,16 @@ export interface CarrierSettings {
   jump_eta: string;
   public_note: string;
   is_public: boolean;
+  discord_webhook_url?: string;
+  discord_notify_jumps?: boolean;
   updated_at?: string | null;
+}
+
+export interface EdmcTokenStatus {
+  has_token: boolean;
+  token_preview: string | null;
+  last_used_at: string | null;
+  created_at?: string | null;
 }
 
 export interface DashboardCarrier {

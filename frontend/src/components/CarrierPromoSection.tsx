@@ -310,22 +310,25 @@ export function CarrierPromoSection({
                 </button>
               </div>
 
-              {/* Optional EDDN Market Price Ownership Verification */}
+              {/* Automatic Ownership Verification via Ornis EDMC Plugin */}
               {activeClaim?.status !== 'verified' ? (
                 <div className="promo-verify-box">
                   <div style={{ fontSize: '0.82rem' }}>
                     <strong>Verify ownership (optional, earns Verified badge):</strong>
                     {activeClaim ? (
                       <p className="muted" style={{ margin: '4px 0 0' }}>
-                        Set a buy or sell order for <strong>1t of Biowaste</strong> at exactly{' '}
-                        <strong className="mono">{formatNumber(activeClaim.challenge_price)} Cr</strong>{' '}
-                        on <strong>{selectedCarrier.name}</strong>, open your carrier market with
-                        EDMC/EDDiscovery running, then click Check EDDN.
+                        Carrier linked. To verify <strong>{selectedCarrier.name}</strong> automatically
+                        without entering any price numbers, download the{' '}
+                        <a href="/api/edmc/plugin" download="load.py">
+                          Ornis EDMC Sync plugin
+                        </a>{' '}
+                        and paste your Sync Token from the <strong>Dashboard</strong>, then open
+                        Carrier Management in-game.
                       </p>
                     ) : (
                       <p className="muted" style={{ margin: '4px 0 0' }}>
-                        Prove you own {selectedCarrier.name} via a quick EDDN commodity price
-                        micro-challenge so no one else can claim it.
+                        Link {selectedCarrier.name} to your account, then verify automatically via
+                        the Ornis EDMC Sync plugin so no one else can claim it.
                       </p>
                     )}
                   </div>
@@ -337,7 +340,7 @@ export function CarrierPromoSection({
                         disabled={claimBusy}
                         onClick={() => void startOwnershipChallenge()}
                       >
-                        Start verification
+                        Link carrier
                       </button>
                     ) : (
                       <button
@@ -346,7 +349,7 @@ export function CarrierPromoSection({
                         disabled={claimBusy}
                         onClick={() => void checkOwnershipChallenge()}
                       >
-                        {claimBusy ? 'Checking...' : 'Check EDDN'}
+                        {claimBusy ? 'Checking...' : 'Check Sync'}
                       </button>
                     )}
                   </div>

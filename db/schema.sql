@@ -232,6 +232,8 @@ CREATE TABLE IF NOT EXISTS carrier_settings (
   jump_eta VARCHAR(64) DEFAULT '',
   public_note VARCHAR(280) DEFAULT '',
   is_public TINYINT(1) NOT NULL DEFAULT 1,
+  discord_webhook_url VARCHAR(255) DEFAULT '',
+  discord_notify_jumps TINYINT(1) NOT NULL DEFAULT 1,
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (market_id),
   KEY idx_carrier_settings_user (user_id),
@@ -280,5 +282,18 @@ CREATE TABLE IF NOT EXISTS carrier_recovery_challenges (
     ON DELETE CASCADE,
   CONSTRAINT fk_carrier_recovery_station
     FOREIGN KEY (market_id) REFERENCES stations (market_id)
+    ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS user_edmc_tokens (
+  user_id INT UNSIGNED NOT NULL,
+  token_hash CHAR(64) NOT NULL,
+  token_preview VARCHAR(16) NOT NULL,
+  last_used_at DATETIME(3) DEFAULT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (user_id),
+  UNIQUE KEY uq_edmc_token_hash (token_hash),
+  CONSTRAINT fk_edmc_tokens_user
+    FOREIGN KEY (user_id) REFERENCES users (id)
     ON DELETE CASCADE
 ) ENGINE=InnoDB;

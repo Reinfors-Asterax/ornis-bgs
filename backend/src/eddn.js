@@ -2,6 +2,7 @@ import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import * as zmq from 'zeromq';
 import { pool } from './db.js';
+import { confirmCarrierArrivalFromEddn } from './carrier-discord.js';
 import { hasRetreatState, matchesSystemName } from './native-faction.js';
 
 const inflateAsync = promisify(zlib.inflate);
@@ -402,6 +403,10 @@ async function upsertStation(conn, systemAddress, marketId, msg, eventTime) {
       );
     }
   }
+
+  if (carrier && msg.StarSystem) {
+    void confirmCarrierArrivalFromEddn(marketId, msg.StarSystem);
+  }
 }
 
 async function processStationOnlyMessage(msg, systemAddress, marketId, eventTime) {
@@ -527,6 +532,10 @@ async function processCommodityMessage(payload, rawText) {
         eventTime,
       ]
     );
+
+    if (carrier && msg.systemName) {
+      void confirmCarrierArrivalFromEddn(marketId, msg.systemName);
+    }
 
     if (activeItems.length === 0) {
       await conn.execute('DELETE FROM station_markets WHERE market_id = ?', [marketId]);

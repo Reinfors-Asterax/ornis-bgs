@@ -10,68 +10,131 @@ dotenv.config();
 
 const useSsl = process.env.DB_SSL === 'true';
 const isServerless = process.env.VERCEL === '1';
+const dbName = process.env.DB_NAME ?? 'ornis_bgs';
 
-export const pool = mysql.createPool({
+const baseConnectionConfig = {
   host: process.env.DB_HOST ?? '127.0.0.1',
   port: Number(process.env.DB_PORT ?? 3306),
   user: process.env.DB_USER ?? 'root',
   password: process.env.DB_PASSWORD ?? '',
-  database: process.env.DB_NAME ?? 'ornis_bgs',
   ssl: useSsl ? { rejectUnauthorized: true } : undefined,
+  connectTimeout: 10000,
+  timezone: 'Z',
+};
+
+export const pool = mysql.createPool({
+  ...baseConnectionConfig,
+  database: dbName,
   waitForConnections: true,
   connectionLimit: Number(process.env.DB_POOL_LIMIT ?? (isServerless ? 3 : 10)),
   queueLimit: 0,
-  connectTimeout: 10000,
   idleTimeout: 30000,
   enableKeepAlive: true,
   keepAliveInitialDelay: 30000,
   supportBigNumbers: true,
   bigNumberStrings: true,
-  timezone: 'Z',
 });
 
-export async function initDatabase() {
-  const schemaPath = path.resolve(__dirname, '../../db/schema.sql');
-  const sql = fs.readFileSync(schemaPath, 'utf8');
-  const statements = sql
+function parseSchemaStatements(sql) {
+  const withoutLineComments = sql
+    .split(/\r?\n/)
+    .filter((line) => !line.trim().startsWith('--'))
+    .join('\n');
+  return withoutLineComments
     .split(';')
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
+}
+
+async function ensureDatabaseExists() {
+  try {
+    await pool.query('SELECT 1');
+  } catch (err) {
+    if (err?.code !== 'ER_BAD_DB_ERROR' && err?.errno !== 1049) {
+      throw err;
+    }
+    const safeDbName = dbName.replace(/`/g, '``');
+    const conn = await mysql.createConnection(baseConnectionConfig);
+    try {
+      await conn.query(
+        `CREATE DATABASE IF NOT EXISTS \`${safeDbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+      );
+      console.log(`[DB] Created database \`${dbName}\``);
+    } finally {
+      await conn.end().catch(() => {});
+    }
+  }
+}
+
+async function ensureColumn(table, column, definition) {
+  const [rows] = await pool.query(
+    `SELECT 1 FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?
+     LIMIT 1`,
+    [table, column]
+  );
+  if (rows.length > 0) return;
+  try {
+    await pool.query(`ALTER TABLE \`${table}\` ADD COLUMN \`${column}\` ${definition}`);
+  } catch (err) {
+    if (err?.code !== 'ER_DUP_FIELDNAME' && err?.errno !== 1060) throw err;
+  }
+}
+
+async function ensureIndex(table, indexName, columnsSql) {
+  const [rows] = await pool.query(
+    `SELECT 1 FROM information_schema.STATISTICS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?
+     LIMIT 1`,
+    [table, indexName]
+  );
+  if (rows.length > 0) return;
+  try {
+    await pool.query(`CREATE INDEX \`${indexName}\` ON \`${table}\` (${columnsSql})`);
+  } catch (err) {
+    if (err?.code !== 'ER_DUP_KEYNAME' && err?.errno !== 1061) throw err;
+  }
+}
+
+let initPromise = null;
+
+export function ensureDatabaseInitialized() {
+  if (!initPromise) {
+    initPromise = initDatabase().catch((err) => {
+      initPromise = null;
+      throw err;
+    });
+  }
+  return initPromise;
+}
+
+export async function initDatabase() {
+  await ensureDatabaseExists();
+
+  const schemaPath = path.resolve(__dirname, '../../db/schema.sql');
+  const sql = fs.readFileSync(schemaPath, 'utf8');
+  const statements = parseSchemaStatements(sql);
 
   for (const stmt of statements) {
     await pool.query(stmt);
   }
 
-  // Safe additive column & index checks for existing databases
-  await pool.query(
-    'ALTER TABLE factions ADD COLUMN IF NOT EXISTS is_player_faction TINYINT(1) DEFAULT NULL'
-  );
-  await pool.query(
-    'ALTER TABLE factions ADD COLUMN IF NOT EXISTS home_system_address BIGINT UNSIGNED DEFAULT NULL'
-  );
-  await pool.query(
-    'ALTER TABLE factions ADD COLUMN IF NOT EXISTS system_count INT UNSIGNED NOT NULL DEFAULT 0'
-  );
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_factions_sys_count ON factions (system_count)');
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_systems_coords ON systems (x, y, z)');
-  await pool.query(
-    'CREATE INDEX IF NOT EXISTS idx_systems_allegiance_updated ON systems (allegiance, updated_at)'
-  );
-  await pool.query(
-    'CREATE INDEX IF NOT EXISTS idx_presence_state_sys ON faction_presence (state, system_address)'
-  );
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_conflicts_updated ON conflicts (updated_at)');
-  await pool.query(
-    'CREATE INDEX IF NOT EXISTS idx_conflicts_type_updated ON conflicts (war_type, updated_at)'
-  );
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_conflicts_f1 ON conflicts (faction1_id)');
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_conflicts_f2 ON conflicts (faction2_id)');
-  await pool.query(
-    'ALTER TABLE stations ADD COLUMN IF NOT EXISTS is_carrier TINYINT(1) NOT NULL DEFAULT 0'
-  );
-  await pool.query(
-    'CREATE INDEX IF NOT EXISTS idx_stations_carrier ON stations (is_carrier, system_address)'
-  );
+  // Safe additive column & index checks for existing databases (MySQL & MariaDB compatible)
+  await ensureColumn('factions', 'is_player_faction', 'TINYINT(1) DEFAULT NULL');
+  await ensureColumn('factions', 'home_system_address', 'BIGINT UNSIGNED DEFAULT NULL');
+  await ensureColumn('factions', 'system_count', 'INT UNSIGNED NOT NULL DEFAULT 0');
+  await ensureIndex('factions', 'idx_factions_sys_count', 'system_count');
+  await ensureIndex('systems', 'idx_systems_coords', 'x, y, z');
+  await ensureIndex('systems', 'idx_systems_allegiance_updated', 'allegiance, updated_at');
+  await ensureIndex('faction_presence', 'idx_presence_state_sys', 'state, system_address');
+  await ensureIndex('conflicts', 'idx_conflicts_updated', 'updated_at');
+  await ensureIndex('conflicts', 'idx_conflicts_type_updated', 'war_type, updated_at');
+  await ensureIndex('conflicts', 'idx_conflicts_f1', 'faction1_id');
+  await ensureIndex('conflicts', 'idx_conflicts_f2', 'faction2_id');
+  await ensureColumn('stations', 'is_carrier', 'TINYINT(1) NOT NULL DEFAULT 0');
+  await ensureIndex('stations', 'idx_stations_carrier', 'is_carrier, system_address');
+  await ensureColumn('carrier_settings', 'discord_webhook_url', "VARCHAR(255) DEFAULT ''");
+  await ensureColumn('carrier_settings', 'discord_notify_jumps', 'TINYINT(1) NOT NULL DEFAULT 1');
 
   const [countCheck] = await pool.query(
     'SELECT COUNT(*) AS nz FROM factions WHERE system_count > 0 LIMIT 1'

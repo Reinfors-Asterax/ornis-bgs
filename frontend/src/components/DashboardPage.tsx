@@ -3,20 +3,19 @@ import {
   BadgeCheck,
   Check,
   Copy,
+  Download,
   ExternalLink,
+  KeyRound,
   LogIn,
-  LogOut,
   MapPin,
   Megaphone,
   Package,
   Plus,
   Radio,
   RefreshCw,
-  Save,
   Search,
   ShieldCheck,
   SlidersHorizontal,
-  Trash2,
   User,
   X,
 } from 'lucide-react';
@@ -26,10 +25,13 @@ import type {
   CarrierSearchItem,
   CarrierSettings,
   DashboardCarrier,
-  DockingAccess,
+  EdmcTokenStatus,
   StationMarketItem,
 } from '../types';
-import { formatNumber, formatRelativeTime, formatUtcTime } from '../lib/format';
+import { formatNumber, formatRelativeTime } from '../lib/format';
+import { DashboardAccountView } from './dashboard/DashboardAccountView';
+import { CarrierOverridesPanel } from './dashboard/CarrierOverridesPanel';
+import { CarrierPromotionsPanel } from './dashboard/CarrierPromotionsPanel';
 
 interface DashboardPageProps {
   user: AuthUser | null;
@@ -42,14 +44,6 @@ interface DashboardPageProps {
 
 type DashView = 'carriers' | 'account';
 type RightPanelTab = 'overrides' | 'promotions';
-
-const DOCKING_OPTIONS: { id: DockingAccess; label: string }[] = [
-  { id: 'all', label: 'All' },
-  { id: 'squadronfriends', label: 'Squad & Friends' },
-  { id: 'squadron', label: 'Squadron' },
-  { id: 'friends', label: 'Friends' },
-  { id: 'none', label: 'Closed' },
-];
 
 const SERVICE_LABELS: Record<string, string> = {
   refuel: 'Refuel',
@@ -76,6 +70,8 @@ const EMPTY_SETTINGS: CarrierSettings = {
   jump_eta: '',
   public_note: '',
   is_public: true,
+  discord_webhook_url: '',
+  discord_notify_jumps: true,
 };
 
 export function DashboardPage({
@@ -111,10 +107,21 @@ export function DashboardPage({
   const [promoOrderType, setPromoOrderType] = useState<'loading' | 'unloading'>('loading');
   const [promoHours, setPromoHours] = useState('24');
   const [promoNote, setPromoNote] = useState('');
+  const [promoNotifyDiscord, setPromoNotifyDiscord] = useState(true);
   const [promoSubmitting, setPromoSubmitting] = useState(false);
   const [promoFeedback, setPromoFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(
     null
   );
+
+  const [discordBusy, setDiscordBusy] = useState<string | null>(null);
+  const [discordFeedback, setDiscordFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+
+  const [edmcStatus, setEdmcStatus] = useState<EdmcTokenStatus | null>(null);
+  const [edmcToken, setEdmcToken] = useState<string | null>(null);
+  const [edmcBusy, setEdmcBusy] = useState(false);
+  const [copiedEdmc, setCopiedEdmc] = useState(false);
 
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState(false);
@@ -150,6 +157,23 @@ export function DashboardPage({
     void loadDashboard();
   }, [loadDashboard]);
 
+  const loadEdmcToken = useCallback(async () => {
+    if (!user) return;
+    try {
+      const res = await fetch('/api/edmc/token', { credentials: 'same-origin' });
+      if (res.ok) {
+        const json = (await res.json()) as EdmcTokenStatus;
+        setEdmcStatus(json);
+      }
+    } catch {
+      // ignore
+    }
+  }, [user]);
+
+  useEffect(() => {
+    void loadEdmcToken();
+  }, [loadEdmcToken]);
+
   const activeCarrier = carriers.find((c) => c.market_id === selectedId) ?? null;
 
   useEffect(() => {
@@ -159,8 +183,14 @@ export function DashboardPage({
       setPromoCommodityId('');
       return;
     }
-    setDraft({ ...activeCarrier.settings });
+    setDraft({
+      ...EMPTY_SETTINGS,
+      ...activeCarrier.settings,
+      discord_webhook_url: activeCarrier.settings.discord_webhook_url ?? '',
+      discord_notify_jumps: activeCarrier.settings.discord_notify_jumps ?? true,
+    });
     setFeedback(null);
+    setDiscordFeedback(null);
 
     let cancelled = false;
     setMarketLoading(true);
@@ -314,15 +344,22 @@ export function DashboardPage({
           order_type: promoOrderType,
           note: promoNote,
           hours: Number(promoHours) || 24,
+          notify_discord:
+            promoNotifyDiscord && Boolean(activeCarrier.settings.discord_webhook_url),
         }),
       });
-      const json = (await res.json()) as { id?: number; error?: string };
+      const json = (await res.json()) as { id?: number; discord_sent?: boolean; error?: string };
       if (!res.ok) {
         setPromoFeedback({ tone: 'err', text: json.error || 'Failed to publish promotion.' });
         return;
       }
       setPromoNote('');
-      setPromoFeedback({ tone: 'ok', text: 'Published to live hauling board.' });
+      setPromoFeedback({
+        tone: 'ok',
+        text: json.discord_sent
+          ? 'Published to hauling board & posted to Discord.'
+          : 'Published to live hauling board.',
+      });
       await loadDashboard();
     } finally {
       setPromoSubmitting(false);
@@ -389,6 +426,94 @@ export function DashboardPage({
       setTimeout(() => setCopiedRecovery(false), 1600);
     } catch {
       // Clipboard unavailable
+    }
+  }
+
+  async function generateEdmcToken() {
+    setEdmcBusy(true);
+    try {
+      const res = await fetch('/api/edmc/token', {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
+      if (!res.ok) return;
+      const json = (await res.json()) as { token?: string; token_preview?: string };
+      if (json.token) {
+        setEdmcToken(json.token);
+        setCopiedEdmc(false);
+        setEdmcStatus({
+          has_token: true,
+          token_preview: json.token_preview ?? null,
+          last_used_at: null,
+        });
+      }
+    } finally {
+      setEdmcBusy(false);
+    }
+  }
+
+  async function revokeEdmcToken() {
+    setEdmcBusy(true);
+    try {
+      const res = await fetch('/api/edmc/token', {
+        method: 'DELETE',
+        credentials: 'same-origin',
+      });
+      if (res.ok) {
+        setEdmcToken(null);
+        setEdmcStatus({ has_token: false, token_preview: null, last_used_at: null });
+      }
+    } finally {
+      setEdmcBusy(false);
+    }
+  }
+
+  async function copyEdmcToken() {
+    if (!edmcToken) return;
+    try {
+      await navigator.clipboard.writeText(edmcToken);
+      setCopiedEdmc(true);
+      setTimeout(() => setCopiedEdmc(false), 1600);
+    } catch {
+      // Clipboard unavailable
+    }
+  }
+
+  async function sendToDiscord(type: 'status' | 'jump' | 'promotion', promotionId?: number) {
+    if (!activeCarrier) return;
+    const key = promotionId ? `promo-${promotionId}` : type;
+    setDiscordBusy(key);
+    setDiscordFeedback(null);
+    try {
+      const res = await fetch(`/api/carriers/${activeCarrier.market_id}/discord`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          type,
+          promotion_id: promotionId,
+          webhook_url: draft.discord_webhook_url || undefined,
+        }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setDiscordFeedback({
+          tone: 'err',
+          text: json.error || 'Failed to send Discord notification.',
+        });
+        return;
+      }
+      setDiscordFeedback({
+        tone: 'ok',
+        text:
+          type === 'jump'
+            ? 'Jump alert sent to Discord.'
+            : type === 'promotion'
+              ? 'Promotion posted to Discord.'
+              : 'Carrier status sent to Discord.',
+      });
+    } finally {
+      setDiscordBusy(null);
     }
   }
 
@@ -477,93 +602,27 @@ export function DashboardPage({
       </header>
 
       {dashView === 'account' ? (
-        <section className="dash-panel" style={{ maxInlineSize: '640px' }} aria-label="Account and recovery settings">
-          <div className="dash-telemetry-row" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))' }}>
-            <div className="dash-telemetry-item">
-              <span className="dash-telemetry-label">Commander</span>
-              <span className="dash-telemetry-val">{user.username}</span>
-            </div>
-            <div className="dash-telemetry-item">
-              <span className="dash-telemetry-label">Verification</span>
-              <span className="dash-telemetry-val">{user.asterlyth_status || 'verified'}</span>
-            </div>
-            <div className="dash-telemetry-item">
-              <span className="dash-telemetry-label">Linked Carriers</span>
-              <span className="dash-telemetry-val mono">{carriers.length}</span>
-            </div>
-          </div>
-
-          <div className="dash-promo-box">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <strong style={{ fontSize: '0.88rem' }}>Account Recovery Key</strong>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                disabled={recoveryBusy}
-                onClick={() => void regenerateRecoveryKey()}
-              >
-                {recoveryBusy ? 'Generating...' : recoveryKey ? 'Rotate Key' : 'Generate New Key'}
-              </button>
-            </div>
-            <p className="muted" style={{ margin: 0, fontSize: '0.82rem', lineHeight: 1.5 }}>
-              Ornis does not collect or store email addresses. Save a Recovery Key in your password
-              manager — it recovers both your username and password if you ever lose access.
-            </p>
-            {recoveryKey ? (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', paddingBlockStart: '4px' }}>
-                <code className="mono" style={{ fontSize: '0.9rem', fontWeight: 600 }}>
-                  {recoveryKey}
-                </code>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => void copyRecoveryKey()}
-                >
-                  {copiedRecovery ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
-                  <span>{copiedRecovery ? 'Copied' : 'Copy'}</span>
-                </button>
-              </div>
-            ) : null}
-          </div>
-
-          <div className="dash-card-foot" style={{ paddingBlockStart: '12px', borderTop: '1px solid var(--border)' }}>
-            <button type="button" className="btn btn-sm" onClick={onLogout}>
-              <LogOut size={13} aria-hidden="true" />
-              <span>Sign out</span>
-            </button>
-
-            {confirmDelete ? (
-              <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center' }}>
-                <span className="muted" style={{ fontSize: '0.78rem' }}>Delete account?</span>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setConfirmDelete(false)}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  style={{ color: 'var(--err)', borderColor: 'var(--err)' }}
-                  disabled={deletingAccount}
-                  onClick={() => void deleteAccount()}
-                >
-                  {deletingAccount ? 'Deleting...' : 'Confirm Delete'}
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                className="link-btn"
-                style={{ fontSize: '0.8rem', color: 'var(--err)' }}
-                onClick={() => setConfirmDelete(true)}
-              >
-                Delete account
-              </button>
-            )}
-          </div>
-        </section>
+        <DashboardAccountView
+          user={user}
+          carrierCount={carriers.length}
+          recoveryKey={recoveryKey}
+          recoveryBusy={recoveryBusy}
+          copiedRecovery={copiedRecovery}
+          edmcStatus={edmcStatus}
+          edmcToken={edmcToken}
+          edmcBusy={edmcBusy}
+          copiedEdmc={copiedEdmc}
+          confirmDelete={confirmDelete}
+          deletingAccount={deletingAccount}
+          onRegenerateRecoveryKey={() => void regenerateRecoveryKey()}
+          onCopyRecoveryKey={() => void copyRecoveryKey()}
+          onGenerateEdmcToken={() => void generateEdmcToken()}
+          onRevokeEdmcToken={() => void revokeEdmcToken()}
+          onCopyEdmcToken={() => void copyEdmcToken()}
+          onLogout={onLogout}
+          onSetConfirmDelete={setConfirmDelete}
+          onDeleteAccount={() => void deleteAccount()}
+        />
       ) : (
         <>
 
@@ -783,22 +842,60 @@ export function DashboardPage({
                 )}
               </div>
 
-              {/* Pending Ownership Verification */}
+              {/* Pending Ownership Verification via EDMC Plugin (no price numbers) */}
               {activeCarrier.status !== 'verified' ? (
-                <div className="dash-verify-strip">
-                  <div style={{ fontSize: '0.82rem', lineHeight: 1.45 }}>
-                    <strong>Verify ownership:</strong> list <strong>1t Biowaste</strong> at{' '}
-                    <strong className="mono">{formatNumber(activeCarrier.challenge_price)} Cr</strong>{' '}
-                    in-game with EDMC/EDDiscovery running, then check.
+                <div className="dash-verify-strip" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '10px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                    <div style={{ fontSize: '0.82rem', lineHeight: 1.45 }}>
+                      <strong>Verify ownership via EDMC Sync (no price numbers):</strong> install{' '}
+                      <code>OrnisSync/load.py</code> in EDMC, paste your Sync Token, and open
+                      Carrier Management in-game.
+                    </div>
+                    <div style={{ display: 'inline-flex', gap: '6px', flexWrap: 'wrap', flexShrink: 0 }}>
+                      <a
+                        href="/api/edmc/plugin"
+                        download="load.py"
+                        className="btn btn-sm"
+                        style={{ textDecoration: 'none' }}
+                      >
+                        <Download size={12} aria-hidden="true" />
+                        <span>Download Plugin</span>
+                      </a>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={edmcBusy}
+                        onClick={() => void generateEdmcToken()}
+                      >
+                        <KeyRound size={12} aria-hidden="true" />
+                        <span>{edmcStatus?.has_token ? 'New Token' : 'Get Token'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={verifyBusy}
+                        onClick={() => void verifyActiveCarrier()}
+                      >
+                        {verifyBusy ? 'Checking...' : 'Check Sync'}
+                      </button>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={verifyBusy}
-                    onClick={() => void verifyActiveCarrier()}
-                  >
-                    {verifyBusy ? 'Checking...' : 'Check EDDN'}
-                  </button>
+                  {edmcToken ? (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <span className="muted" style={{ fontSize: '0.76rem' }}>Sync Token:</span>
+                      <code className="mono" style={{ fontSize: '0.8rem', fontWeight: 600 }}>
+                        {edmcToken}
+                      </code>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => void copyEdmcToken()}
+                      >
+                        {copiedEdmc ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                        <span>{copiedEdmc ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
             </section>
@@ -890,334 +987,43 @@ export function DashboardPage({
 
               {/* SUB-TAB 1: OPTIONAL OVERRIDES */}
               {rightTab === 'overrides' ? (
-                <form className="dash-form" onSubmit={(e) => void saveSettings(e)}>
-                  <p className="muted" style={{ margin: 0, fontSize: '0.8rem', lineHeight: 1.45 }}>
-                    Optional metadata EDDN doesn&apos;t broadcast (custom name, docking policy,
-                    planned jumps, and hauler notes).
-                  </p>
-
-                  <div className="dash-field-row">
-                    <label className="dash-field">
-                      <span>Carrier Name</span>
-                      <input
-                        type="text"
-                        className="api-param-input"
-                        maxLength={96}
-                        placeholder="e.g. HMS Sovereign"
-                        value={draft.display_name}
-                        onChange={(e) =>
-                          setDraft((prev) => ({ ...prev, display_name: e.target.value }))
-                        }
-                      />
-                    </label>
-                    <label className="dash-field" style={{ maxInlineSize: '120px' }}>
-                      <span>Squadron</span>
-                      <input
-                        type="text"
-                        className="api-param-input mono"
-                        maxLength={16}
-                        placeholder="ORNS"
-                        value={draft.squadron_tag}
-                        onChange={(e) =>
-                          setDraft((prev) => ({ ...prev, squadron_tag: e.target.value }))
-                        }
-                      />
-                    </label>
-                  </div>
-
-                  <div className="dash-field">
-                    <span>Docking Access</span>
-                    <div className="api-ai-stack-row" role="radiogroup" aria-label="Docking access">
-                      {DOCKING_OPTIONS.map((opt) => {
-                        const active = draft.docking_access === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            role="radio"
-                            aria-checked={active}
-                            className={active ? 'api-ai-stack-pill active' : 'api-ai-stack-pill'}
-                            onClick={() =>
-                              setDraft((prev) => ({ ...prev, docking_access: opt.id }))
-                            }
-                          >
-                            {opt.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="dash-field-row">
-                    <label className="dash-field">
-                      <span>Next Planned Jump</span>
-                      <input
-                        type="text"
-                        className="api-param-input"
-                        maxLength={128}
-                        placeholder="System name (optional)"
-                        value={draft.jump_destination}
-                        onChange={(e) =>
-                          setDraft((prev) => ({ ...prev, jump_destination: e.target.value }))
-                        }
-                      />
-                    </label>
-                    <label className="dash-field" style={{ maxInlineSize: '130px' }}>
-                      <span>Jump ETA</span>
-                      <input
-                        type="text"
-                        className="api-param-input"
-                        maxLength={64}
-                        placeholder="20:00 UTC"
-                        value={draft.jump_eta}
-                        onChange={(e) =>
-                          setDraft((prev) => ({ ...prev, jump_eta: e.target.value }))
-                        }
-                      />
-                    </label>
-                  </div>
-
-                  <div className="dash-field-row">
-                    <label className="dash-field">
-                      <span>Public Note</span>
-                      <input
-                        type="text"
-                        className="api-param-input"
-                        maxLength={280}
-                        placeholder="Note shown to haulers & API users..."
-                        value={draft.public_note}
-                        onChange={(e) =>
-                          setDraft((prev) => ({ ...prev, public_note: e.target.value }))
-                        }
-                      />
-                    </label>
-                    <label className="dash-field" style={{ maxInlineSize: '96px' }}>
-                      <span>Tariff %</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={100}
-                        className="api-param-input mono"
-                        value={draft.tariff_pct}
-                        onChange={(e) =>
-                          setDraft((prev) => ({
-                            ...prev,
-                            tariff_pct: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
-                          }))
-                        }
-                      />
-                    </label>
-                  </div>
-
-                  <div className="dash-toggles">
-                    <label className="dash-toggle">
-                      <input
-                        type="checkbox"
-                        checked={draft.notorious_allowed}
-                        onChange={(e) =>
-                          setDraft((prev) => ({ ...prev, notorious_allowed: e.target.checked }))
-                        }
-                      />
-                      <span>Allow notorious docking</span>
-                    </label>
-                    <label className="dash-toggle">
-                      <input
-                        type="checkbox"
-                        checked={draft.is_public}
-                        onChange={(e) =>
-                          setDraft((prev) => ({ ...prev, is_public: e.target.checked }))
-                        }
-                      />
-                      <span>Expose in public Carrier API</span>
-                    </label>
-                  </div>
-
-                  {feedback ? (
-                    <p
-                      style={{
-                        margin: 0,
-                        fontSize: '0.82rem',
-                        color: feedback.tone === 'ok' ? 'var(--ok)' : 'var(--err)',
-                      }}
-                    >
-                      {feedback.text}
-                    </p>
-                  ) : null}
-
-                  <div className="dash-card-foot">
-                    <button
-                      type="button"
-                      className="link-btn"
-                      style={{ fontSize: '0.78rem', color: 'var(--err)' }}
-                      onClick={() => void releaseCarrier(activeCarrier.market_id)}
-                    >
-                      Unlink carrier
-                    </button>
-                    <button type="submit" className="btn btn-primary btn-sm" disabled={saving}>
-                      <Save size={13} aria-hidden="true" />
-                      <span>{saving ? 'Saving...' : 'Save Overrides'}</span>
-                    </button>
-                  </div>
-                </form>
+                <CarrierOverridesPanel
+                  carrier={activeCarrier}
+                  draft={draft}
+                  setDraft={setDraft}
+                  saving={saving}
+                  feedback={feedback}
+                  discordBusy={discordBusy}
+                  discordFeedback={discordFeedback}
+                  onSave={(e) => void saveSettings(e)}
+                  onRelease={(id) => void releaseCarrier(id)}
+                  onSendDiscord={(type) => void sendToDiscord(type)}
+                />
               ) : null}
 
               {/* SUB-TAB 2: PROMOTIONS */}
               {rightTab === 'promotions' ? (
-                <div className="dash-form">
-                  <form className="dash-promo-box" onSubmit={(e) => void publishPromotion(e)}>
-                    <strong style={{ fontSize: '0.84rem' }}>
-                      Promote {activeCarrier.callsign} Order
-                    </strong>
-                    <div className="dash-field-row">
-                      <label className="dash-field">
-                        <span>EDDN Commodity</span>
-                        <select
-                          className="api-param-input"
-                          value={promoCommodityId}
-                          onChange={(e) => setPromoCommodityId(e.target.value)}
-                          required
-                        >
-                          {market.length === 0 ? (
-                            <option value="">No active commodities</option>
-                          ) : (
-                            market.map((m) => (
-                              <option key={m.commodity_id} value={m.commodity_id}>
-                                {m.name} (
-                                {m.sell_price > 0
-                                  ? `Buying @ ${formatNumber(m.sell_price)}`
-                                  : `Selling @ ${formatNumber(m.buy_price)}`}
-                                )
-                              </option>
-                            ))
-                          )}
-                        </select>
-                      </label>
-                      <label className="dash-field" style={{ maxInlineSize: '120px' }}>
-                        <span>Duration</span>
-                        <select
-                          className="api-param-input"
-                          value={promoHours}
-                          onChange={(e) => setPromoHours(e.target.value)}
-                        >
-                          <option value="12">12h</option>
-                          <option value="24">24h</option>
-                          <option value="48">48h</option>
-                          <option value="72">72h</option>
-                        </select>
-                      </label>
-                    </div>
-
-                    <div className="api-ai-stack-row" role="radiogroup" aria-label="Order type">
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={promoOrderType === 'loading'}
-                        className={
-                          promoOrderType === 'loading'
-                            ? 'api-ai-stack-pill active'
-                            : 'api-ai-stack-pill'
-                        }
-                        onClick={() => setPromoOrderType('loading')}
-                      >
-                        Loading (Carrier buying)
-                      </button>
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={promoOrderType === 'unloading'}
-                        className={
-                          promoOrderType === 'unloading'
-                            ? 'api-ai-stack-pill active'
-                            : 'api-ai-stack-pill'
-                        }
-                        onClick={() => setPromoOrderType('unloading')}
-                      >
-                        Unloading (Carrier selling)
-                      </button>
-                    </div>
-
-                    <input
-                      type="text"
-                      className="api-param-input"
-                      maxLength={240}
-                      placeholder="Optional note (e.g. 5 Ls from station, 15k/t profit)..."
-                      value={promoNote}
-                      onChange={(e) => setPromoNote(e.target.value)}
-                    />
-
-                    {promoFeedback ? (
-                      <p
-                        style={{
-                          margin: 0,
-                          fontSize: '0.8rem',
-                          color: promoFeedback.tone === 'ok' ? 'var(--ok)' : 'var(--err)',
-                        }}
-                      >
-                        {promoFeedback.text}
-                      </p>
-                    ) : null}
-
-                    <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                      <button
-                        type="submit"
-                        className="btn btn-primary btn-sm"
-                        disabled={promoSubmitting || market.length === 0}
-                      >
-                        {promoSubmitting ? 'Publishing...' : 'Publish Order'}
-                      </button>
-                    </div>
-                  </form>
-
-                  <div className="dash-promo-list">
-                    {promotions.length === 0 ? (
-                      <p className="muted" style={{ margin: 0, fontSize: '0.82rem' }}>
-                        No active promotions yet.
-                      </p>
-                    ) : (
-                      promotions.map((p) => {
-                        const isLoadingOrder = p.order_type === 'loading';
-                        const price = isLoadingOrder ? p.sell_price : p.buy_price;
-                        const qty = isLoadingOrder ? p.demand : p.stock;
-                        return (
-                          <div key={p.id} className="dash-promo-item">
-                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
-                              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                                <span
-                                  className={
-                                    isLoadingOrder ? 'state-pill state-ok' : 'state-pill state-warn'
-                                  }
-                                >
-                                  {isLoadingOrder ? 'Loading' : 'Unloading'}
-                                </span>
-                                <strong>{p.commodity_name}</strong>
-                              </div>
-                              <button
-                                type="button"
-                                className="icon-btn"
-                                style={{ inlineSize: '24px', blockSize: '24px' }}
-                                title="Remove promotion"
-                                aria-label="Remove promotion"
-                                onClick={() => void deletePromotion(p.id)}
-                              >
-                                <Trash2 size={12} aria-hidden="true" />
-                              </button>
-                            </div>
-                            <div className="mono" style={{ fontSize: '0.8rem', color: 'var(--text-2)' }}>
-                              {p.carrier_name} · {price > 0 ? `${formatNumber(price)} Cr/t` : 'Live EDDN'}
-                              {qty > 0 ? ` · ${formatNumber(qty)}t` : ''}
-                            </div>
-                            {p.note ? (
-                              <div style={{ fontSize: '0.78rem', color: 'var(--text-2)' }}>{p.note}</div>
-                            ) : null}
-                            <div className="muted mono" style={{ fontSize: '0.72rem' }} title={formatUtcTime(p.expires_at)}>
-                              Expires {formatRelativeTime(p.expires_at)}
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
+                <CarrierPromotionsPanel
+                  carrier={activeCarrier}
+                  market={market}
+                  promotions={promotions}
+                  promoCommodityId={promoCommodityId}
+                  promoOrderType={promoOrderType}
+                  promoHours={promoHours}
+                  promoNote={promoNote}
+                  promoNotifyDiscord={promoNotifyDiscord}
+                  promoSubmitting={promoSubmitting}
+                  promoFeedback={promoFeedback}
+                  discordBusy={discordBusy}
+                  onSetCommodityId={setPromoCommodityId}
+                  onSetOrderType={setPromoOrderType}
+                  onSetHours={setPromoHours}
+                  onSetNote={setPromoNote}
+                  onSetNotifyDiscord={setPromoNotifyDiscord}
+                  onPublish={(e) => void publishPromotion(e)}
+                  onDelete={(id) => void deletePromotion(id)}
+                  onSendPromotionDiscord={(id) => void sendToDiscord('promotion', id)}
+                />
               ) : null}
             </div>
           </div>

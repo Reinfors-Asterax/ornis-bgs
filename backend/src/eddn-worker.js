@@ -1,9 +1,11 @@
 import { initDatabase, pool, startHistoryRetentionJob } from './db.js';
+import { startCarrierArrivalWatcher } from './carrier-discord.js';
 import { startEddnListener } from './eddn.js';
 
 async function main() {
   await initDatabase();
   startHistoryRetentionJob();
+  startCarrierArrivalWatcher();
   await startEddnListener();
 }
 
