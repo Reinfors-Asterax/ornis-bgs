@@ -335,6 +335,10 @@ async function importSystem(sys, rawJson, opts, cutoffMs, stats) {
       const state = f.state ?? 'None';
       const happiness = f.happiness ?? null;
 
+      const activeNorm = normalizeStateArray(f.activeStates);
+      const pendingNorm = normalizeStateArray(f.pendingStates);
+      const recoveringNorm = normalizeStateArray(f.recoveringStates);
+
       presencePh.push('(?, ?, ?, ?, ?, ?, ?, ?, ?)');
       presenceVals.push(
         systemAddress,
@@ -342,9 +346,9 @@ async function importSystem(sys, rawJson, opts, cutoffMs, stats) {
         inf,
         state,
         happiness,
-        JSON.stringify(normalizeStateArray(f.activeStates)),
-        JSON.stringify(normalizeStateArray(f.pendingStates)),
-        JSON.stringify(normalizeStateArray(f.recoveringStates)),
+        activeNorm.length > 0 ? JSON.stringify(activeNorm) : null,
+        pendingNorm.length > 0 ? JSON.stringify(pendingNorm) : null,
+        recoveringNorm.length > 0 ? JSON.stringify(recoveringNorm) : null,
         eventTime
       );
 

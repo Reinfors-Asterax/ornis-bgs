@@ -90,18 +90,20 @@ export async function initDatabase() {
 }
 
 export function startHistoryRetentionJob() {
-  const days = Math.max(7, Number(process.env.HISTORY_RETENTION_DAYS ?? 90) || 90);
-  const marketDays = Math.max(2, Number(process.env.MARKET_RETENTION_DAYS ?? 7) || 7);
-  const batchSize = 10000;
-  const maxBatches = 50;
+  const days = Math.max(7, Number(process.env.HISTORY_RETENTION_DAYS ?? 30) || 30);
+  const marketDays = Math.max(1, Number(process.env.MARKET_RETENTION_DAYS ?? 3) || 3);
+  const carrierDays = Math.max(2, Number(process.env.CARRIER_RETENTION_DAYS ?? 7) || 7);
+  const batchSize = 2000;
+  const maxBatches = 150;
 
   async function prune() {
     let totalPruned = 0;
     let marketsPruned = 0;
+    let carriersPruned = 0;
     try {
       for (let i = 0; i < maxBatches; i++) {
         const [result] = await pool.query(
-          'DELETE FROM faction_history WHERE recorded_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) LIMIT ?',
+          'DELETE FROM faction_history WHERE recorded_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) ORDER BY recorded_at ASC LIMIT ?',
           [days, batchSize]
         );
         const affected = Number(result.affectedRows ?? 0);
@@ -111,7 +113,7 @@ export function startHistoryRetentionJob() {
       }
       for (let i = 0; i < maxBatches; i++) {
         const [result] = await pool.query(
-          'DELETE FROM station_markets WHERE updated_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) LIMIT ?',
+          'DELETE FROM station_markets WHERE updated_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) ORDER BY updated_at ASC LIMIT ?',
           [marketDays, batchSize]
         );
         const affected = Number(result.affectedRows ?? 0);
@@ -119,11 +121,33 @@ export function startHistoryRetentionJob() {
         if (affected < batchSize) break;
         await new Promise((r) => setTimeout(r, 50));
       }
+      for (let i = 0; i < 20; i++) {
+        const [result] = await pool.query(
+          `DELETE FROM stations
+           WHERE is_carrier = 1
+             AND updated_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY)
+             AND market_id NOT IN (SELECT market_id FROM carrier_claims)
+             AND market_id NOT IN (SELECT market_id FROM carrier_promotions WHERE expires_at > UTC_TIMESTAMP())
+           LIMIT ?`,
+          [carrierDays, batchSize]
+        );
+        const affected = Number(result.affectedRows ?? 0);
+        carriersPruned += affected;
+        if (affected < batchSize) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      await pool.query('DELETE FROM sessions WHERE expires_at < UTC_TIMESTAMP()');
+      await pool.query(
+        'DELETE FROM carrier_recovery_challenges WHERE expires_at < UTC_TIMESTAMP()'
+      );
       if (totalPruned > 0) {
         console.log(`[DB] Pruned ${totalPruned} faction_history rows older than ${days}d`);
       }
       if (marketsPruned > 0) {
         console.log(`[DB] Pruned ${marketsPruned} station_markets rows older than ${marketDays}d`);
+      }
+      if (carriersPruned > 0) {
+        console.log(`[DB] Pruned ${carriersPruned} stale unclaimed carriers older than ${carrierDays}d`);
       }
     } catch (err) {
       console.error('[DB] Retention error:', err.message);
@@ -131,7 +155,7 @@ export function startHistoryRetentionJob() {
   }
 
   void prune();
-  const timer = setInterval(() => void prune(), 24 * 60 * 60 * 1000);
+  const timer = setInterval(() => void prune(), 12 * 60 * 60 * 1000);
   timer.unref();
   return timer;
 }

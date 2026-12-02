@@ -735,6 +735,19 @@ async function processBgsMessage(payload, rawText) {
       const state = f.FactionState ?? 'None';
       const happiness = f.Happiness ?? null;
 
+      const activeJson =
+        Array.isArray(f.ActiveStates) && f.ActiveStates.length > 0
+          ? JSON.stringify(f.ActiveStates)
+          : null;
+      const pendingJson =
+        Array.isArray(f.PendingStates) && f.PendingStates.length > 0
+          ? JSON.stringify(f.PendingStates)
+          : null;
+      const recoveringJson =
+        Array.isArray(f.RecoveringStates) && f.RecoveringStates.length > 0
+          ? JSON.stringify(f.RecoveringStates)
+          : null;
+
       presencePlaceholders.push('(?, ?, ?, ?, ?, ?, ?, ?, ?)');
       presenceValues.push(
         systemAddress,
@@ -742,9 +755,9 @@ async function processBgsMessage(payload, rawText) {
         influence,
         state,
         happiness,
-        JSON.stringify(f.ActiveStates ?? []),
-        JSON.stringify(f.PendingStates ?? []),
-        JSON.stringify(f.RecoveringStates ?? []),
+        activeJson,
+        pendingJson,
+        recoveringJson,
         eventTime
       );
 

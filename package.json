@@ -8,7 +8,8 @@
     "build": "npm --prefix frontend run build",
     "start": "node backend/src/server.js",
     "start:eddn": "node backend/src/eddn-worker.js",
-    "seed:spansh": "node backend/src/seed-spansh.js"
+    "seed:spansh": "node backend/src/seed-spansh.js",
+    "db:optimize": "node backend/src/optimize-db.js"
   },
   "dependencies": {
     "compression": "^1.8.0",
