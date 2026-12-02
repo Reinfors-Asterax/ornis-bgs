@@ -153,3 +153,68 @@ CREATE TABLE IF NOT EXISTS station_markets (
     FOREIGN KEY (commodity_id) REFERENCES commodities (id)
     ON DELETE CASCADE
 ) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS users (
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  username VARCHAR(40) NOT NULL,
+  password_hash VARCHAR(255) NOT NULL,
+  asterlyth_status VARCHAR(24) NOT NULL DEFAULT 'passed',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_users_username (username)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash CHAR(64) NOT NULL,
+  user_id INT UNSIGNED NOT NULL,
+  expires_at DATETIME(3) NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (token_hash),
+  KEY idx_sessions_user (user_id),
+  KEY idx_sessions_expires (expires_at),
+  CONSTRAINT fk_sessions_user
+    FOREIGN KEY (user_id) REFERENCES users (id)
+    ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS carrier_claims (
+  market_id BIGINT UNSIGNED NOT NULL,
+  user_id INT UNSIGNED NOT NULL,
+  callsign VARCHAR(128) NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  challenge_commodity VARCHAR(64) NOT NULL,
+  challenge_price INT UNSIGNED NOT NULL,
+  verified_at DATETIME(3) DEFAULT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (market_id),
+  KEY idx_claims_user (user_id),
+  CONSTRAINT fk_claims_station
+    FOREIGN KEY (market_id) REFERENCES stations (market_id)
+    ON DELETE CASCADE,
+  CONSTRAINT fk_claims_user
+    FOREIGN KEY (user_id) REFERENCES users (id)
+    ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS carrier_promotions (
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  user_id INT UNSIGNED NOT NULL,
+  market_id BIGINT UNSIGNED NOT NULL,
+  commodity_id SMALLINT UNSIGNED NOT NULL,
+  order_type VARCHAR(16) NOT NULL DEFAULT 'loading',
+  note VARCHAR(240) DEFAULT '',
+  expires_at DATETIME(3) NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_promos_expires (expires_at),
+  KEY idx_promos_user (user_id),
+  CONSTRAINT fk_promos_user
+    FOREIGN KEY (user_id) REFERENCES users (id)
+    ON DELETE CASCADE,
+  CONSTRAINT fk_promos_station
+    FOREIGN KEY (market_id) REFERENCES stations (market_id)
+    ON DELETE CASCADE,
+  CONSTRAINT fk_promos_commodity
+    FOREIGN KEY (commodity_id) REFERENCES commodities (id)
+    ON DELETE CASCADE
+) ENGINE=InnoDB;

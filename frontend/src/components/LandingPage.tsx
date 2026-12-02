@@ -11,8 +11,9 @@ import {
   Search,
   Swords,
 } from 'lucide-react';
-import type { BgsStats, SystemSummary, WatchlistTelemetry } from '../types';
+import type { AuthUser, BgsStats, CarrierClaim, SystemSummary, WatchlistTelemetry } from '../types';
 import type { WatchlistState } from '../lib/watchlist';
+import { CarrierPromoSection } from './CarrierPromoSection';
 import {
   formatNumber,
   formatRelativeTime,
@@ -27,7 +28,11 @@ interface LandingPageProps {
   recentSystems: SystemSummary[];
   watchlist: WatchlistState;
   online: boolean;
-  onNavigate: (view: 'landing' | 'explorer' | 'api') => void;
+  user: AuthUser | null;
+  claims: CarrierClaim[];
+  onRequireAuth: (mode?: 'login' | 'signup') => void;
+  onRefreshClaims: () => void;
+  onNavigate: (view: 'landing' | 'explorer' | 'trade' | 'api') => void;
   onInspectSystem: (address: string) => void;
   onInspectFaction: (id: number) => void;
   onOpenCommandPalette: () => void;
@@ -38,6 +43,10 @@ export function LandingPage({
   recentSystems,
   watchlist,
   online,
+  user,
+  claims,
+  onRequireAuth,
+  onRefreshClaims,
   onNavigate,
   onInspectSystem,
   onInspectFaction,
@@ -361,6 +370,14 @@ export function LandingPage({
           )}
         </section>
       ) : null}
+
+      <CarrierPromoSection
+        user={user}
+        claims={claims}
+        onRequireAuth={onRequireAuth}
+        onRefreshClaims={onRefreshClaims}
+        onInspectSystem={onInspectSystem}
+      />
     </>
   );
 }

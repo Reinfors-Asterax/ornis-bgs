@@ -2,6 +2,8 @@ import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import {
   Compass,
   Home,
+  LogIn,
+  LogOut,
   Monitor,
   Moon,
   Radar,
@@ -9,11 +11,13 @@ import {
   Sun,
   Terminal,
   TrendingUp,
+  User,
 } from 'lucide-react';
-import type { BgsStats, SystemSummary } from './types';
+import type { AuthUser, BgsStats, CarrierClaim, SystemSummary } from './types';
 import { useWatchlist } from './lib/watchlist';
 import { LandingPage } from './components/LandingPage';
 import { CommandPalette } from './components/CommandPalette';
+import { AuthModal } from './components/AuthModal';
 
 const ExplorerPage = lazy(() =>
   import('./components/ExplorerPage').then((m) => ({ default: m.ExplorerPage }))
@@ -61,6 +65,37 @@ export function App() {
   const [recentSystems, setRecentSystems] = useState<SystemSummary[]>([]);
   const [online, setOnline] = useState(true);
   const [cmdOpen, setCmdOpen] = useState(false);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [claims, setClaims] = useState<CarrierClaim[]>([]);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
+
+  const refreshSession = useCallback(async () => {
+    try {
+      const res = await fetch('/api/auth/me', { credentials: 'same-origin' });
+      if (!res.ok) return;
+      const json = (await res.json()) as { user: AuthUser | null; claims: CarrierClaim[] };
+      setUser(json.user);
+      setClaims(json.claims ?? []);
+    } catch {
+      // Ignore network errors
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshSession();
+  }, [refreshSession]);
+
+  const openAuth = useCallback((mode: 'login' | 'signup' = 'login') => {
+    setAuthMode(mode);
+    setAuthOpen(true);
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+    setUser(null);
+    setClaims([]);
+  }, []);
 
   const view = route.view;
 
@@ -303,6 +338,32 @@ export function App() {
               <span className={online ? 'live-dot' : 'live-dot offline'} aria-hidden="true" />
               <span>{online ? 'Live' : 'Offline'}</span>
             </div>
+
+            {user ? (
+              <div className="user-pill">
+                <User size={13} strokeWidth={1.75} aria-hidden="true" />
+                <span>{user.username}</span>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ inlineSize: '24px', blockSize: '24px' }}
+                  title="Sign out"
+                  aria-label="Sign out"
+                  onClick={() => void handleLogout()}
+                >
+                  <LogOut size={13} strokeWidth={1.75} aria-hidden="true" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => openAuth('login')}
+              >
+                <LogIn size={13} strokeWidth={1.75} aria-hidden="true" />
+                <span>Sign in</span>
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -314,6 +375,10 @@ export function App() {
             recentSystems={recentSystems}
             watchlist={watchlist}
             online={online}
+            user={user}
+            claims={claims}
+            onRequireAuth={openAuth}
+            onRefreshClaims={() => void refreshSession()}
             onNavigate={navigate}
             onInspectSystem={handleInspectSystem}
             onInspectFaction={handleInspectFaction}
@@ -355,6 +420,16 @@ export function App() {
         onClose={() => setCmdOpen(false)}
         onSelectSystem={handleInspectSystem}
         onSelectFaction={handleInspectFaction}
+      />
+
+      <AuthModal
+        open={authOpen}
+        initialMode={authMode}
+        onClose={() => setAuthOpen(false)}
+        onAuthenticated={(loggedInUser) => {
+          setUser(loggedInUser);
+          void refreshSession();
+        }}
       />
     </div>
   );

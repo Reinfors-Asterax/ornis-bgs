@@ -248,3 +248,56 @@ export interface WatchlistTelemetry {
   systems: WatchlistSystemTelemetry[];
   factions: WatchlistFactionTelemetry[];
 }
+
+export interface AuthUser {
+  id: number;
+  username: string;
+  asterlyth_status: string;
+  created_at?: string;
+}
+
+export interface CarrierClaim {
+  market_id: string;
+  callsign: string;
+  status: 'pending' | 'verified';
+  challenge_commodity: string;
+  challenge_price: number;
+  verified_at?: string | null;
+  system_name?: string | null;
+}
+
+export interface CarrierSearchItem {
+  market_id: string;
+  name: string;
+  system_address: string;
+  system_name: string;
+  claim_status: 'pending' | 'verified' | null;
+  claimed_by_user_id: number | null;
+  market_items: number;
+  updated_at: string;
+}
+
+export interface CarrierPromotion {
+  id: number;
+  user_id: number;
+  username: string;
+  market_id: string;
+  carrier_name: string;
+  max_pad_size: string | null;
+  distance_ls: number | null;
+  system_address: string;
+  system_name: string;
+  commodity_id: number;
+  commodity_symbol: string;
+  commodity_name: string;
+  order_type: 'loading' | 'unloading';
+  note: string;
+  buy_price: number;
+  sell_price: number;
+  stock: number;
+  demand: number;
+  market_updated_at: string | null;
+  owner_verified: number;
+  expires_at: string;
+  created_at: string;
+}

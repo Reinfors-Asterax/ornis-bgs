@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "node --watch src/server.js",
-    "start": "node src/server.js"
+    "start": "node src/server.js",
+    "seed:spansh": "node src/seed-spansh.js"
   },
   "dependencies": {
     "compression": "^1.8.2",

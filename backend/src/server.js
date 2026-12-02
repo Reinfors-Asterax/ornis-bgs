@@ -7,6 +7,20 @@ import compression from 'compression';
 import 'dotenv/config';
 import { initDatabase, pool, startHistoryRetentionJob } from './db.js';
 import { buildOpenApiSpec } from './openapi.js';
+import {
+  ASTERLYTH_BASE_URL,
+  ASTERLYTH_SITE_KEY,
+  clearSessionCookie,
+  createSession,
+  deleteSession,
+  getSessionUser,
+  hashPassword,
+  parseCookies,
+  requireAuth,
+  setSessionCookie,
+  verifyAsterlythToken,
+  verifyPassword,
+} from './auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const frontendDist = path.resolve(__dirname, '../../frontend/dist');
@@ -17,7 +31,12 @@ const PORT = Number(process.env.PORT ?? process.env.API_PORT ?? 4000);
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.use(compression());
-app.use(cors({ origin: process.env.CORS_ORIGIN ?? '*' }));
+app.use(
+  cors({
+    origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',') : true,
+    credentials: true,
+  })
+);
 app.use(express.json({ limit: '256kb' }));
 
 app.use((_req, res, next) => {
@@ -1259,6 +1278,439 @@ app.get('/api/markets/routes', async (req, res) => {
   } catch (err) {
     console.error('[API] /api/markets/routes error:', err.message);
     res.status(500).json({ error: 'Failed to compute trade routes' });
+  }
+});
+
+// --- Auth (Username + Password + ASTERLYTH Signup Verification, no email) ---
+
+const USERNAME_RE = /^[a-zA-Z0-9 _.-]{3,32}$/;
+
+app.get('/api/auth/config', (_req, res) => {
+  setPublicCache(res, 300, 600);
+  res.json({
+    asterlythBaseUrl: ASTERLYTH_BASE_URL,
+    asterlythSiteKey: ASTERLYTH_SITE_KEY,
+  });
+});
+
+app.get('/api/auth/me', async (req, res) => {
+  try {
+    const user = await getSessionUser(req);
+    if (!user) {
+      res.json({ user: null, claims: [] });
+      return;
+    }
+    const [claims] = await pool.query(
+      `SELECT cc.market_id, cc.callsign, cc.status, cc.challenge_commodity,
+              cc.challenge_price, cc.verified_at, s.name AS system_name
+       FROM carrier_claims cc
+       LEFT JOIN stations st ON st.market_id = cc.market_id
+       LEFT JOIN systems s ON s.system_address = st.system_address
+       WHERE cc.user_id = ?
+       ORDER BY cc.created_at DESC`,
+      [user.id]
+    );
+    res.json({
+      user,
+      claims: claims.map((c) => ({
+        ...c,
+        challenge_price: Number(c.challenge_price),
+      })),
+    });
+  } catch (err) {
+    console.error('[API] /api/auth/me error:', err.message);
+    res.status(500).json({ error: 'Failed to load session' });
+  }
+});
+
+app.post('/api/auth/signup', async (req, res) => {
+  const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const asterlythToken =
+    typeof req.body?.asterlythToken === 'string' ? req.body.asterlythToken.trim() : '';
+
+  if (!USERNAME_RE.test(username)) {
+    res.status(400).json({
+      error: 'CMDR name must be 3–32 characters (letters, numbers, spaces, _, ., -).',
+    });
+    return;
+  }
+  if (password.length < 8 || password.length > 128) {
+    res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
+    return;
+  }
+
+  const check = await verifyAsterlythToken(asterlythToken, username);
+  if (!check.ok) {
+    res.status(check.statusCode ?? 403).json({ error: check.error, status: check.status });
+    return;
+  }
+
+  try {
+    const passwordHash = await hashPassword(password);
+    const [result] = await pool.query(
+      'INSERT INTO users (username, password_hash, asterlyth_status) VALUES (?, ?, ?)',
+      [username, passwordHash, check.status ?? 'passed']
+    );
+    const userId = Number(result.insertId);
+    const rawToken = await createSession(userId);
+    setSessionCookie(req, res, rawToken);
+    res.status(201).json({
+      user: { id: userId, username, asterlyth_status: check.status ?? 'passed' },
+    });
+  } catch (err) {
+    if (err.code === 'ER_DUP_ENTRY') {
+      res.status(409).json({ error: 'That CMDR name is already registered.' });
+      return;
+    }
+    console.error('[API] /api/auth/signup error:', err.message);
+    res.status(500).json({ error: 'Failed to create account' });
+  }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+  if (!username || !password) {
+    res.status(400).json({ error: 'Username and password are required.' });
+    return;
+  }
+
+  try {
+    const [rows] = await pool.query(
+      'SELECT id, username, password_hash, asterlyth_status FROM users WHERE username = ? LIMIT 1',
+      [username]
+    );
+    if (rows.length === 0) {
+      res.status(401).json({ error: 'Invalid CMDR name or password.' });
+      return;
+    }
+    const user = rows[0];
+    const ok = await verifyPassword(password, user.password_hash);
+    if (!ok) {
+      res.status(401).json({ error: 'Invalid CMDR name or password.' });
+      return;
+    }
+
+    const rawToken = await createSession(Number(user.id));
+    setSessionCookie(req, res, rawToken);
+    res.json({
+      user: {
+        id: Number(user.id),
+        username: String(user.username),
+        asterlyth_status: String(user.asterlyth_status),
+      },
+    });
+  } catch (err) {
+    console.error('[API] /api/auth/login error:', err.message);
+    res.status(500).json({ error: 'Login failed' });
+  }
+});
+
+app.post('/api/auth/logout', async (req, res) => {
+  try {
+    const cookies = parseCookies(req.headers.cookie);
+    await deleteSession(cookies.ornis_session);
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[API] /api/auth/logout error:', err.message);
+    res.status(500).json({ error: 'Logout failed' });
+  }
+});
+
+// --- Fleet Carrier Search, Ownership Verification & Commodity Promotions ---
+
+app.get('/api/carriers/search', async (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const limit = Math.min(Math.max(Number(req.query.limit ?? 20) || 20, 1), 40);
+
+  try {
+    const where = ['st.is_carrier = 1'];
+    const params = [];
+    if (q) {
+      where.push('(st.name LIKE ? OR s.name LIKE ?)');
+      const esc = `%${escapeLike(q)}%`;
+      params.push(esc, esc);
+    }
+    params.push(limit);
+
+    const [rows] = await pool.query(
+      `SELECT st.market_id, st.name, st.updated_at,
+              s.system_address, s.name AS system_name,
+              cc.status AS claim_status, cc.user_id AS claimed_by_user_id,
+              (SELECT COUNT(*) FROM station_markets sm WHERE sm.market_id = st.market_id) AS market_items
+       FROM stations st
+       INNER JOIN systems s ON s.system_address = st.system_address
+       LEFT JOIN carrier_claims cc ON cc.market_id = st.market_id
+       WHERE ${where.join(' AND ')}
+       ORDER BY market_items DESC, st.updated_at DESC
+       LIMIT ?`,
+      params
+    );
+
+    res.json({
+      data: rows.map((r) => ({
+        ...r,
+        claimed_by_user_id: r.claimed_by_user_id ? Number(r.claimed_by_user_id) : null,
+        market_items: Number(r.market_items ?? 0),
+      })),
+    });
+  } catch (err) {
+    console.error('[API] /api/carriers/search error:', err.message);
+    res.status(500).json({ error: 'Failed to search Fleet Carriers' });
+  }
+});
+
+app.post('/api/carriers/claim', requireAuth, async (req, res) => {
+  const marketId = String(req.body?.market_id ?? '').trim();
+  if (!/^\d+$/.test(marketId)) {
+    res.status(400).json({ error: 'Valid carrier market_id is required.' });
+    return;
+  }
+
+  try {
+    const [stRows] = await pool.query(
+      'SELECT market_id, name, is_carrier FROM stations WHERE market_id = ? LIMIT 1',
+      [marketId]
+    );
+    if (stRows.length === 0 || Number(stRows[0].is_carrier) !== 1) {
+      res.status(404).json({ error: 'Fleet Carrier not found in EDDN data yet.' });
+      return;
+    }
+
+    const [existing] = await pool.query(
+      'SELECT user_id, status, challenge_commodity, challenge_price FROM carrier_claims WHERE market_id = ? LIMIT 1',
+      [marketId]
+    );
+
+    if (
+      existing.length > 0 &&
+      existing[0].status === 'verified' &&
+      Number(existing[0].user_id) !== req.user.id
+    ) {
+      res.status(409).json({ error: 'This Fleet Carrier is already verified by another CMDR.' });
+      return;
+    }
+
+    if (existing.length > 0 && Number(existing[0].user_id) === req.user.id) {
+      res.json({
+        claim: {
+          market_id: marketId,
+          callsign: stRows[0].name,
+          status: existing[0].status,
+          challenge_commodity: existing[0].challenge_commodity,
+          challenge_price: Number(existing[0].challenge_price),
+        },
+      });
+      return;
+    }
+
+    // Generate a unique EDDN Market Price Challenge (random price between 1101 and 1899 Cr for Biowaste)
+    const challengeCommodity = 'biowaste';
+    const challengePrice = 1101 + Math.floor(Math.random() * 799);
+
+    await pool.query(
+      `INSERT INTO carrier_claims (market_id, user_id, callsign, status, challenge_commodity, challenge_price)
+       VALUES (?, ?, ?, 'pending', ?, ?)
+       ON DUPLICATE KEY UPDATE
+         user_id = VALUES(user_id),
+         callsign = VALUES(callsign),
+         status = 'pending',
+         challenge_commodity = VALUES(challenge_commodity),
+         challenge_price = VALUES(challenge_price),
+         verified_at = NULL`,
+      [marketId, req.user.id, stRows[0].name, challengeCommodity, challengePrice]
+    );
+
+    res.status(201).json({
+      claim: {
+        market_id: marketId,
+        callsign: stRows[0].name,
+        status: 'pending',
+        challenge_commodity: challengeCommodity,
+        challenge_price: challengePrice,
+      },
+    });
+  } catch (err) {
+    console.error('[API] /api/carriers/claim error:', err.message);
+    res.status(500).json({ error: 'Failed to initiate carrier claim' });
+  }
+});
+
+app.post('/api/carriers/verify', requireAuth, async (req, res) => {
+  const marketId = String(req.body?.market_id ?? '').trim();
+  if (!/^\d+$/.test(marketId)) {
+    res.status(400).json({ error: 'Valid carrier market_id is required.' });
+    return;
+  }
+
+  try {
+    const [claims] = await pool.query(
+      'SELECT * FROM carrier_claims WHERE market_id = ? AND user_id = ? LIMIT 1',
+      [marketId, req.user.id]
+    );
+    if (claims.length === 0) {
+      res.status(404).json({ error: 'No pending ownership claim found for this carrier.' });
+      return;
+    }
+    const claim = claims[0];
+    if (claim.status === 'verified') {
+      res.json({ verified: true, status: 'verified' });
+      return;
+    }
+
+    const [match] = await pool.query(
+      `SELECT sm.buy_price, sm.sell_price, sm.updated_at
+       FROM station_markets sm
+       INNER JOIN commodities c ON c.id = sm.commodity_id
+       WHERE sm.market_id = ?
+         AND c.symbol = ?
+         AND (sm.buy_price = ? OR sm.sell_price = ?)
+       LIMIT 1`,
+      [marketId, claim.challenge_commodity, claim.challenge_price, claim.challenge_price]
+    );
+
+    if (match.length === 0) {
+      res.status(400).json({
+        verified: false,
+        error: `EDDN hasn't reported ${claim.challenge_commodity} at ${claim.challenge_price} Cr on ${claim.callsign} yet. Open your carrier market in-game with EDMC/EDDiscovery running, then try again.`,
+      });
+      return;
+    }
+
+    await pool.query(
+      "UPDATE carrier_claims SET status = 'verified', verified_at = UTC_TIMESTAMP(3) WHERE market_id = ?",
+      [marketId]
+    );
+
+    res.json({ verified: true, status: 'verified' });
+  } catch (err) {
+    console.error('[API] /api/carriers/verify error:', err.message);
+    res.status(500).json({ error: 'Verification check failed' });
+  }
+});
+
+app.get('/api/promotions', async (_req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT cp.id, cp.user_id, u.username, cp.market_id, cp.commodity_id,
+              cp.order_type, cp.note, cp.expires_at, cp.created_at,
+              st.name AS carrier_name, st.max_pad_size, st.distance_ls,
+              s.system_address, s.name AS system_name,
+              c.symbol AS commodity_symbol, c.name AS commodity_name,
+              sm.buy_price, sm.sell_price, sm.stock, sm.demand, sm.updated_at AS market_updated_at,
+              (cc.status = 'verified' AND cc.user_id = cp.user_id) AS owner_verified
+       FROM carrier_promotions cp
+       INNER JOIN users u ON u.id = cp.user_id
+       INNER JOIN stations st ON st.market_id = cp.market_id
+       INNER JOIN systems s ON s.system_address = st.system_address
+       INNER JOIN commodities c ON c.id = cp.commodity_id
+       LEFT JOIN station_markets sm ON sm.market_id = cp.market_id AND sm.commodity_id = cp.commodity_id
+       LEFT JOIN carrier_claims cc ON cc.market_id = cp.market_id
+       WHERE cp.expires_at > UTC_TIMESTAMP()
+       ORDER BY owner_verified DESC, cp.created_at DESC
+       LIMIT 24`
+    );
+
+    setPublicCache(res, 10, 15);
+    res.json({
+      data: rows.map((r) => ({
+        ...r,
+        id: Number(r.id),
+        user_id: Number(r.user_id),
+        commodity_id: Number(r.commodity_id),
+        buy_price: Number(r.buy_price ?? 0),
+        sell_price: Number(r.sell_price ?? 0),
+        stock: Number(r.stock ?? 0),
+        demand: Number(r.demand ?? 0),
+        owner_verified: Number(r.owner_verified ?? 0),
+      })),
+    });
+  } catch (err) {
+    console.error('[API] /api/promotions error:', err.message);
+    res.status(500).json({ error: 'Failed to load carrier promotions' });
+  }
+});
+
+app.post('/api/promotions', requireAuth, async (req, res) => {
+  const marketId = String(req.body?.market_id ?? '').trim();
+  const commodityId = Number(req.body?.commodity_id ?? 0);
+  const orderType = req.body?.order_type === 'unloading' ? 'unloading' : 'loading';
+  const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 240) : '';
+  const hours = Math.min(Math.max(Number(req.body?.hours ?? 24) || 24, 1), 72);
+
+  if (!/^\d+$/.test(marketId) || !Number.isInteger(commodityId) || commodityId <= 0) {
+    res.status(400).json({ error: 'Valid Fleet Carrier and EDDN commodity are required.' });
+    return;
+  }
+
+  try {
+    const [stRows] = await pool.query(
+      'SELECT market_id, is_carrier FROM stations WHERE market_id = ? LIMIT 1',
+      [marketId]
+    );
+    if (stRows.length === 0 || Number(stRows[0].is_carrier) !== 1) {
+      res.status(404).json({ error: 'Fleet Carrier not found in EDDN data.' });
+      return;
+    }
+
+    // Block promoting a carrier that is verified as owned by a different CMDR
+    const [claimRows] = await pool.query(
+      "SELECT user_id FROM carrier_claims WHERE market_id = ? AND status = 'verified' LIMIT 1",
+      [marketId]
+    );
+    if (claimRows.length > 0 && Number(claimRows[0].user_id) !== req.user.id) {
+      res.status(403).json({ error: 'This Fleet Carrier is verified as owned by another CMDR.' });
+      return;
+    }
+
+    const [mktRows] = await pool.query(
+      'SELECT 1 FROM station_markets WHERE market_id = ? AND commodity_id = ? LIMIT 1',
+      [marketId, commodityId]
+    );
+    if (mktRows.length === 0) {
+      res.status(400).json({
+        error: 'That commodity is not currently listed in this carrier’s live EDDN market.',
+      });
+      return;
+    }
+
+    const expiresAt = new Date(Date.now() + hours * 60 * 60 * 1000);
+    const [result] = await pool.query(
+      `INSERT INTO carrier_promotions (user_id, market_id, commodity_id, order_type, note, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [req.user.id, marketId, commodityId, orderType, note, expiresAt]
+    );
+
+    res.status(201).json({ id: Number(result.insertId), expires_at: expiresAt });
+  } catch (err) {
+    console.error('[API] /api/promotions POST error:', err.message);
+    res.status(500).json({ error: 'Failed to publish promotion' });
+  }
+});
+
+app.delete('/api/promotions/:id', requireAuth, async (req, res) => {
+  const id = req.params.id;
+  if (!/^\d+$/.test(id)) {
+    res.status(400).json({ error: 'Invalid promotion ID' });
+    return;
+  }
+
+  try {
+    const [result] = await pool.query(
+      'DELETE FROM carrier_promotions WHERE id = ? AND user_id = ?',
+      [id, req.user.id]
+    );
+    if (Number(result.affectedRows ?? 0) === 0) {
+      res.status(404).json({ error: 'Promotion not found or not owned by you' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[API] /api/promotions DELETE error:', err.message);
+    res.status(500).json({ error: 'Failed to delete promotion' });
   }
 });
 
