@@ -217,8 +217,8 @@ app.get('/api/stats', async (_req, res) => {
       activeConflicts: Number(conflictCount[0]?.total ?? 0),
       latestTick: latestTick[0]?.tick_time ?? null,
     };
-    statsCache = { data: payload, expiresAt: now + 15000 };
-    setPublicCache(res, 15, 20);
+    statsCache = { data: payload, expiresAt: now + 60000 };
+    setPublicCache(res, 30, 60);
     res.json(payload);
   } catch (err) {
     console.error('[API] /api/stats error:', err.message);
@@ -235,7 +235,9 @@ app.get('/api/systems', async (req, res) => {
   const { limit, offset } = parsePagination(req.query, 25, 100);
 
   const cacheKey =
-    !q && !state && !near && offset === 0 ? `systems:default:${sort || 'updated'}:${limit}` : null;
+    offset === 0
+      ? `systems:${q.toLowerCase()}:${state}:${near.toLowerCase()}:${radius}:${sort || (q ? 'name' : 'updated')}:${limit}`
+      : null;
   if (cacheKey) {
     const cached = getCached(cacheKey);
     if (cached) {
@@ -279,10 +281,11 @@ app.get('/api/systems', async (req, res) => {
     const params = [];
     let selectDist = '';
     let havingSql = '';
-    let orderSql = 'ORDER BY s.updated_at DESC';
+    let orderSql = q && !state ? 'ORDER BY s.name ASC' : 'ORDER BY s.updated_at DESC';
 
     if (sort === 'population') orderSql = 'ORDER BY s.population DESC';
     else if (sort === 'name') orderSql = 'ORDER BY s.name ASC';
+    else if (sort === 'updated') orderSql = 'ORDER BY s.updated_at DESC';
 
     if (origin) {
       selectDist =
@@ -438,6 +441,14 @@ app.get('/api/systems/:address', async (req, res) => {
     return;
   }
 
+  const cacheKey = `sysDetail:${address}`;
+  const cached = getCached(cacheKey);
+  if (cached) {
+    setPublicCache(res, 10, 15);
+    res.json(cached);
+    return;
+  }
+
   try {
     const [[sysRows], [presenceRows], [conflictRows], [historyRows], [stationRows], [tickRows]] =
       await Promise.all([
@@ -533,8 +544,7 @@ app.get('/api/systems/:address', async (req, res) => {
       };
     });
 
-    setPublicCache(res, 10, 15);
-    res.json({
+    const payload = {
       system: systemRow,
       factions: enrichedFactions,
       conflicts: conflictRows,
@@ -545,7 +555,10 @@ app.get('/api/systems/:address', async (req, res) => {
       })),
       history: historyRows.map((h) => ({ ...h, faction_id: Number(h.faction_id) })),
       ticks: tickRows.map((t) => t.tick_time),
-    });
+    };
+    setCached(cacheKey, payload, 15000);
+    setPublicCache(res, 10, 15);
+    res.json(payload);
   } catch (err) {
     console.error('[API] /api/systems/:address error:', err.message);
     res.status(500).json({ error: 'Failed to load system details' });
@@ -557,7 +570,8 @@ app.get('/api/factions', async (req, res) => {
   const sort = typeof req.query.sort === 'string' ? req.query.sort.trim() : '';
   const { limit, offset } = parsePagination(req.query, 25, 100);
 
-  const cacheKey = !q && offset === 0 ? `factions:${sort || 'systems'}:${limit}` : null;
+  const cacheKey =
+    offset === 0 ? `factions:${q.toLowerCase()}:${sort || 'systems'}:${limit}` : null;
   if (cacheKey) {
     const cached = getCached(cacheKey);
     if (cached) {
@@ -572,19 +586,51 @@ app.get('/api/factions', async (req, res) => {
   else if (sort === 'updated') orderSql = 'ORDER BY f.updated_at DESC';
 
   try {
-    const sql = q
-      ? `SELECT f.id, f.name, f.allegiance, f.government, f.system_count, f.updated_at
+    let rawRows = [];
+    if (q && offset === 0 && !sort) {
+      // Fast B-tree prefix lookup first via uq_factions_name
+      const [prefixRows] = await pool.query(
+        `SELECT f.id, f.name, f.allegiance, f.government, f.system_count, f.updated_at
          FROM factions f
          WHERE f.name LIKE ?
-         ${orderSql}
-         LIMIT ? OFFSET ?`
-      : `SELECT f.id, f.name, f.allegiance, f.government, f.system_count, f.updated_at
-         FROM factions f
-         ${orderSql}
-         LIMIT ? OFFSET ?`;
+         ORDER BY f.name ASC
+         LIMIT ?`,
+        [`${escapeLike(q)}%`, limit + 1]
+      );
+      rawRows = prefixRows;
+      if (rawRows.length <= limit && q.length >= 2) {
+        const seenIds = rawRows.map((r) => Number(r.id));
+        const remaining = limit + 1 - rawRows.length;
+        const excludeSql =
+          seenIds.length > 0 ? `AND f.id NOT IN (${seenIds.map(() => '?').join(',')})` : '';
+        const [containsRows] = await pool.query(
+          `SELECT f.id, f.name, f.allegiance, f.government, f.system_count, f.updated_at
+           FROM factions f
+           WHERE f.name LIKE ?
+             ${excludeSql}
+           ORDER BY f.system_count DESC, f.name ASC
+           LIMIT ?`,
+          [`%${escapeLike(q)}%`, ...seenIds, remaining]
+        );
+        rawRows = [...rawRows, ...containsRows];
+      }
+    } else {
+      const sql = q
+        ? `SELECT f.id, f.name, f.allegiance, f.government, f.system_count, f.updated_at
+           FROM factions f
+           WHERE f.name LIKE ?
+           ${orderSql}
+           LIMIT ? OFFSET ?`
+        : `SELECT f.id, f.name, f.allegiance, f.government, f.system_count, f.updated_at
+           FROM factions f
+           ${orderSql}
+           LIMIT ? OFFSET ?`;
 
-    const params = q ? [`%${escapeLike(q)}%`, limit + 1, offset] : [limit + 1, offset];
-    const [rawRows] = await pool.query(sql, params);
+      const params = q ? [`%${escapeLike(q)}%`, limit + 1, offset] : [limit + 1, offset];
+      const [queried] = await pool.query(sql, params);
+      rawRows = queried;
+    }
+
     const hasMore = rawRows.length > limit;
     const rows = (hasMore ? rawRows.slice(0, limit) : rawRows).map((r) => ({
       ...r,
@@ -661,6 +707,14 @@ app.get('/api/factions/:id', async (req, res) => {
   const id = req.params.id;
   if (!/^\d+$/.test(id)) {
     res.status(400).json({ error: 'Invalid faction id' });
+    return;
+  }
+
+  const cacheKey = `facDetail:${id}`;
+  const cached = getCached(cacheKey);
+  if (cached) {
+    setPublicCache(res, 10, 15);
+    res.json(cached);
     return;
   }
 
@@ -751,8 +805,7 @@ app.get('/api/factions/:id', async (req, res) => {
         ? enrichedSystems.find((s) => s.is_native === 1) ?? null
         : null;
 
-    setPublicCache(res, 10, 15);
-    res.json({
+    const payload = {
       faction: {
         ...factionRow,
         id: Number(factionRow.id),
@@ -770,7 +823,10 @@ app.get('/api/factions/:id', async (req, res) => {
       },
       systems: enrichedSystems,
       conflicts: conflictRows,
-    });
+    };
+    setCached(cacheKey, payload, 15000);
+    setPublicCache(res, 10, 15);
+    res.json(payload);
   } catch (err) {
     console.error('[API] /api/factions/:id error:', err.message);
     res.status(500).json({ error: 'Failed to load faction details' });

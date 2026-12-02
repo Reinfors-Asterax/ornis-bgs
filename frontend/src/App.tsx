@@ -21,8 +21,9 @@ import { CommandPalette } from './components/CommandPalette';
 import { AuthModal } from './components/AuthModal';
 import { LegalModal } from './components/LegalModal';
 
+const loadExplorerPage = () => import('./components/ExplorerPage');
 const ExplorerPage = lazy(() =>
-  import('./components/ExplorerPage').then((m) => ({ default: m.ExplorerPage }))
+  loadExplorerPage().then((m) => ({ default: m.ExplorerPage }))
 );
 const TradePage = lazy(() =>
   import('./components/TradePage').then((m) => ({ default: m.TradePage }))
@@ -92,6 +93,14 @@ export function App() {
   useEffect(() => {
     void refreshSession();
   }, [refreshSession]);
+
+  // Preload Explorer chunk in the background so opening Explorer is instant
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      void loadExplorerPage();
+    }, 600);
+    return () => window.clearTimeout(id);
+  }, []);
 
   const openAuth = useCallback((mode: 'login' | 'signup' = 'login') => {
     setAuthMode(mode);
@@ -278,6 +287,8 @@ export function App() {
                     href="#explorer"
                     className="nav-link"
                     aria-current={view === 'explorer' ? 'page' : undefined}
+                    onMouseEnter={() => void loadExplorerPage()}
+                    onFocus={() => void loadExplorerPage()}
                     onClick={(e) => {
                       e.preventDefault();
                       navigate('explorer');

@@ -54,6 +54,52 @@ const CONFLICT_TYPES = [
 const CLIENT_CACHE_TTL_MS = 30000;
 const systemDetailCache = new Map<string, { detail: SystemDetail; expiresAt: number }>();
 const factionDetailCache = new Map<number, { detail: FactionDetail; expiresAt: number }>();
+const searchResultsCache = new Map<
+  string,
+  {
+    systems?: SystemSummary[];
+    nearOriginName?: string | null;
+    factions?: FactionSummary[];
+    conflicts?: Conflict[];
+    hasMore: boolean;
+    expiresAt: number;
+  }
+>();
+const inFlightPrefetches = new Set<string>();
+
+function prefetchSystemDetail(address: string) {
+  const cached = systemDetailCache.get(address);
+  if (cached && Date.now() < cached.expiresAt) return;
+  const key = `sys:${address}`;
+  if (inFlightPrefetches.has(key)) return;
+  inFlightPrefetches.add(key);
+  fetch(`/api/systems/${address}`)
+    .then((res) => (res.ok ? (res.json() as Promise<SystemDetail>) : null))
+    .then((detail) => {
+      if (!detail) return;
+      if (systemDetailCache.size > 40) systemDetailCache.clear();
+      systemDetailCache.set(address, { detail, expiresAt: Date.now() + CLIENT_CACHE_TTL_MS });
+    })
+    .catch(() => {})
+    .finally(() => inFlightPrefetches.delete(key));
+}
+
+function prefetchFactionDetail(id: number) {
+  const cached = factionDetailCache.get(id);
+  if (cached && Date.now() < cached.expiresAt) return;
+  const key = `fac:${id}`;
+  if (inFlightPrefetches.has(key)) return;
+  inFlightPrefetches.add(key);
+  fetch(`/api/factions/${id}`)
+    .then((res) => (res.ok ? (res.json() as Promise<FactionDetail>) : null))
+    .then((detail) => {
+      if (!detail) return;
+      if (factionDetailCache.size > 40) factionDetailCache.clear();
+      factionDetailCache.set(id, { detail, expiresAt: Date.now() + CLIENT_CACHE_TTL_MS });
+    })
+    .catch(() => {})
+    .finally(() => inFlightPrefetches.delete(key));
+}
 
 interface NavTrailItem {
   kind: 'system' | 'faction';
@@ -120,12 +166,12 @@ export function ExplorerPage({
   const expectedDrillKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    const id = window.setTimeout(() => setDebouncedQuery(query.trim()), 220);
+    const id = window.setTimeout(() => setDebouncedQuery(query.trim()), 120);
     return () => window.clearTimeout(id);
   }, [query]);
 
   useEffect(() => {
-    const id = window.setTimeout(() => setDebouncedNear(nearSystem.trim()), 250);
+    const id = window.setTimeout(() => setDebouncedNear(nearSystem.trim()), 180);
     return () => window.clearTimeout(id);
   }, [nearSystem]);
 
@@ -356,6 +402,28 @@ export function ExplorerPage({
         return;
       }
 
+      const searchKey =
+        mode === 'systems'
+          ? `sys:${q.toLowerCase()}:${stateFilter}:${near.toLowerCase()}:${radiusLy || '30'}`
+          : mode === 'factions'
+            ? `fac:${q.toLowerCase()}`
+            : `conf:${q.toLowerCase()}:${conflictType}`;
+
+      const cached = searchResultsCache.get(searchKey);
+      if (cached && Date.now() < cached.expiresAt) {
+        if (mode === 'systems' && cached.systems) {
+          setSystemResults(cached.systems);
+          setNearOriginName(cached.nearOriginName ?? null);
+        } else if (mode === 'factions' && cached.factions) {
+          setFactionResults(cached.factions);
+        } else if (mode === 'conflicts' && cached.conflicts) {
+          setConflicts(cached.conflicts);
+        }
+        setHasMore(cached.hasMore);
+        setSearching(false);
+        return;
+      }
+
       setSearching(true);
       setError(null);
       try {
@@ -381,6 +449,15 @@ export function ExplorerPage({
           setNearOriginName(json.origin?.name ?? null);
           setHasMore(Boolean(json.hasMore));
           if (json.error) setError(json.error);
+          else {
+            if (searchResultsCache.size > 60) searchResultsCache.clear();
+            searchResultsCache.set(searchKey, {
+              systems: json.data,
+              nearOriginName: json.origin?.name ?? null,
+              hasMore: Boolean(json.hasMore),
+              expiresAt: Date.now() + CLIENT_CACHE_TTL_MS,
+            });
+          }
         } else if (mode === 'factions') {
           const res = await fetch(
             `/api/factions?q=${encodeURIComponent(q)}&limit=24&offset=0`,
@@ -390,6 +467,12 @@ export function ExplorerPage({
           const json = (await res.json()) as { data: FactionSummary[]; hasMore?: boolean };
           setFactionResults(json.data);
           setHasMore(Boolean(json.hasMore));
+          if (searchResultsCache.size > 60) searchResultsCache.clear();
+          searchResultsCache.set(searchKey, {
+            factions: json.data,
+            hasMore: Boolean(json.hasMore),
+            expiresAt: Date.now() + CLIENT_CACHE_TTL_MS,
+          });
         } else {
           const params = new URLSearchParams({ limit: '30', offset: '0' });
           if (q) params.set('q', q);
@@ -401,6 +484,12 @@ export function ExplorerPage({
           const json = (await res.json()) as { data: Conflict[]; hasMore?: boolean };
           setConflicts(json.data);
           setHasMore(Boolean(json.hasMore));
+          if (searchResultsCache.size > 60) searchResultsCache.clear();
+          searchResultsCache.set(searchKey, {
+            conflicts: json.data,
+            hasMore: Boolean(json.hasMore),
+            expiresAt: Date.now() + CLIENT_CACHE_TTL_MS,
+          });
         }
       } catch (err) {
         if ((err as Error).name !== 'AbortError') {
@@ -769,6 +858,8 @@ export function ExplorerPage({
                       key={sys.system_address}
                       type="button"
                       className="result-card"
+                      onMouseEnter={() => prefetchSystemDetail(sys.system_address)}
+                      onFocus={() => prefetchSystemDetail(sys.system_address)}
                       onClick={() => navigateToSystem(sys.system_address, false)}
                     >
                       <div className="list-item-top">
@@ -796,6 +887,8 @@ export function ExplorerPage({
                     key={fac.id}
                     type="button"
                     className="result-card"
+                    onMouseEnter={() => prefetchFactionDetail(fac.id)}
+                    onFocus={() => prefetchFactionDetail(fac.id)}
                     onClick={() => navigateToFaction(fac.id, false)}
                   >
                     <div className="list-item-top">
