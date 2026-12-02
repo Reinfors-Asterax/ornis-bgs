@@ -13,7 +13,6 @@ import {
   Plus,
   Radio,
   RefreshCw,
-  Search,
   ShieldCheck,
   SlidersHorizontal,
   User,
@@ -22,7 +21,6 @@ import {
 import type {
   AuthUser,
   CarrierPromotion,
-  CarrierSearchItem,
   CarrierSettings,
   DashboardCarrier,
   EdmcTokenStatus,
@@ -99,9 +97,6 @@ export function DashboardPage({
   const [marketLoading, setMarketLoading] = useState(false);
 
   const [addOpen, setAddOpen] = useState(false);
-  const [searchQ, setSearchQ] = useState('');
-  const [searchResults, setSearchResults] = useState<CarrierSearchItem[]>([]);
-  const [claimBusyId, setClaimBusyId] = useState<string | null>(null);
 
   const [promoCommodityId, setPromoCommodityId] = useState('');
   const [promoOrderType, setPromoOrderType] = useState<'loading' | 'unloading'>('loading');
@@ -213,44 +208,6 @@ export function DashboardPage({
       cancelled = true;
     };
   }, [activeCarrier?.market_id]);
-
-  useEffect(() => {
-    if (!addOpen) return;
-    const id = window.setTimeout(() => {
-      fetch(`/api/carriers/search?q=${encodeURIComponent(searchQ.trim())}&limit=8`)
-        .then((res) =>
-          res.ok ? (res.json() as Promise<{ data: CarrierSearchItem[] }>) : { data: [] }
-        )
-        .then((json) => setSearchResults(json.data))
-        .catch(() => {});
-    }, 220);
-    return () => window.clearTimeout(id);
-  }, [addOpen, searchQ]);
-
-  async function claimCarrier(item: CarrierSearchItem) {
-    setClaimBusyId(item.market_id);
-    setFeedback(null);
-    try {
-      const res = await fetch('/api/carriers/claim', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({ market_id: item.market_id }),
-      });
-      const json = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        setFeedback({ tone: 'err', text: json.error || 'Could not claim this Fleet Carrier.' });
-        return;
-      }
-      setAddOpen(false);
-      setSearchQ('');
-      await loadDashboard();
-      setSelectedId(item.market_id);
-      onRefreshSession();
-    } finally {
-      setClaimBusyId(null);
-    }
-  }
 
   async function verifyActiveCarrier() {
     if (!activeCarrier) return;
@@ -626,55 +583,97 @@ export function DashboardPage({
       ) : (
         <>
 
-      {/* Inline Carrier Claim Drawer */}
+      {/* Inline EDMC Plugin Link & Verify Drawer */}
       {addOpen ? (
-        <section className="dash-claim-drawer" aria-label="Link Fleet Carrier from EDDN">
+        <section className="dash-claim-drawer" aria-label="Link Fleet Carrier via EDMC Plugin">
           <div className="dash-claim-top">
             <div>
-              <strong>Link a Fleet Carrier from live EDDN</strong>
-              <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.82rem' }}>
-                Location, services, and commodity markets sync automatically once linked.
+              <strong>Link &amp; Verify your Fleet Carrier via EDMC Plugin</strong>
+              <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.82rem', lineHeight: 1.5 }}>
+                Carriers are linked and verified automatically through the Ornis EDMC Sync plugin so
+                only the real in-game owner can manage settings, Discord webhooks, or hauling
+                promotions.
               </p>
             </div>
           </div>
-          <div className="input-wrap">
-            <Search size={15} className="input-icon" aria-hidden="true" />
-            <input
-              type="search"
-              className="field"
-              placeholder="Search callsign (e.g. K4V-91B) or system..."
-              value={searchQ}
-              onChange={(e) => setSearchQ(e.target.value)}
-            />
+
+          <ol className="muted" style={{ margin: 0, paddingInlineStart: '18px', fontSize: '0.82rem', lineHeight: 1.6 }}>
+            <li>
+              Download <code>load.py</code> and place it in EDMC&apos;s{' '}
+              <code>plugins/OrnisSync/</code> folder, then restart EDMC.
+            </li>
+            <li>
+              Generate a Sync Token below and paste it into{' '}
+              <strong>EDMC → Settings → OrnisSync</strong>.
+            </li>
+            <li>
+              Open <strong>Carrier Management</strong> in-game — your carrier will appear here
+              automatically as <strong>Verified Owner</strong>.
+            </li>
+          </ol>
+
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+            <a
+              href="/api/edmc/plugin"
+              download="load.py"
+              className="btn btn-sm"
+              style={{ textDecoration: 'none' }}
+            >
+              <Download size={13} aria-hidden="true" />
+              <span>Download load.py</span>
+            </a>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={edmcBusy}
+              onClick={() => void generateEdmcToken()}
+            >
+              <KeyRound size={13} aria-hidden="true" />
+              <span>
+                {edmcBusy
+                  ? 'Generating...'
+                  : edmcStatus?.has_token
+                    ? 'Rotate Sync Token'
+                    : 'Generate Sync Token'}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={loading}
+              onClick={() => {
+                void loadDashboard();
+                onRefreshSession();
+              }}
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+              <span>Check for Synced Carrier</span>
+            </button>
           </div>
-          {searchResults.length > 0 ? (
-            <div className="promo-carrier-picks">
-              {searchResults.map((c) => (
-                <button
-                  key={c.market_id}
-                  type="button"
-                  className="result-card"
-                  disabled={claimBusyId === c.market_id}
-                  onClick={() => void claimCarrier(c)}
-                >
-                  <div className="list-item-top">
-                    <span className="mono">{c.name}</span>
-                    <span className="mono muted" style={{ fontSize: '0.74rem' }}>
-                      {c.market_items} items
-                    </span>
-                  </div>
-                  <div className="list-item-sub">
-                    <span>{c.system_name}</span>
-                    <span>{claimBusyId === c.market_id ? 'Linking...' : 'Link'}</span>
-                  </div>
-                </button>
-              ))}
+
+          {edmcToken ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <span className="muted" style={{ fontSize: '0.78rem' }}>Sync Token:</span>
+              <code className="mono" style={{ fontSize: '0.84rem', fontWeight: 600 }}>
+                {edmcToken}
+              </code>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void copyEdmcToken()}
+              >
+                {copiedEdmc ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                <span>{copiedEdmc ? 'Copied' : 'Copy'}</span>
+              </button>
             </div>
-          ) : (
-            <p className="muted" style={{ margin: 0, fontSize: '0.82rem' }}>
-              No matching carriers found yet. Dock at your carrier with EDMC or EDDiscovery running.
+          ) : edmcStatus?.has_token ? (
+            <p className="muted mono" style={{ margin: 0, fontSize: '0.78rem' }}>
+              Active token: {edmcStatus.token_preview}
+              {edmcStatus.last_used_at
+                ? ` · Last synced ${formatRelativeTime(edmcStatus.last_used_at)}`
+                : ' · Waiting for first EDMC sync'}
             </p>
-          )}
+          ) : null}
         </section>
       ) : null}
 
@@ -946,6 +945,12 @@ export function DashboardPage({
                           type="button"
                           className="btn btn-sm"
                           style={{ padding: '4px 9px', fontSize: '0.74rem' }}
+                          disabled={activeCarrier.status !== 'verified'}
+                          title={
+                            activeCarrier.status !== 'verified'
+                              ? 'Verify ownership via EDMC Sync plugin first'
+                              : 'Promote this order'
+                          }
                           onClick={() => startPromoteFromMarket(m)}
                         >
                           <Megaphone size={12} aria-hidden="true" />
@@ -959,9 +964,42 @@ export function DashboardPage({
             </section>
           </div>
 
-          {/* RIGHT COLUMN: OPTIONAL OVERRIDES & PROMOTIONS */}
+          {/* RIGHT COLUMN: OPTIONAL OVERRIDES & PROMOTIONS (VERIFIED OWNERS ONLY) */}
           <div className="dash-col">
             <div className="dash-panel">
+              {activeCarrier.status !== 'verified' ? (
+                <div className="dash-promo-box" style={{ gap: '8px' }}>
+                  <strong style={{ fontSize: '0.88rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                    <ShieldCheck size={15} aria-hidden="true" style={{ color: 'var(--accent)' }} />
+                    <span>Verification Required</span>
+                  </strong>
+                  <p className="muted" style={{ margin: 0, fontSize: '0.82rem', lineHeight: 1.5 }}>
+                    Overrides, Discord webhooks, and hauling promotions are locked until{' '}
+                    <strong>{activeCarrier.callsign}</strong> is verified via the Ornis EDMC Sync
+                    plugin.
+                  </p>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    <a
+                      href="/api/edmc/plugin"
+                      download="load.py"
+                      className="btn btn-sm"
+                      style={{ textDecoration: 'none' }}
+                    >
+                      <Download size={12} aria-hidden="true" />
+                      <span>Download Plugin</span>
+                    </a>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={verifyBusy}
+                      onClick={() => void verifyActiveCarrier()}
+                    >
+                      {verifyBusy ? 'Checking...' : 'Check Sync'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
               <div className="dash-seg-tabs" style={{ gridTemplateColumns: '1fr 1fr' }} role="tablist" aria-label="Carrier management">
                 <button
                   type="button"
@@ -1025,6 +1063,8 @@ export function DashboardPage({
                   onSendPromotionDiscord={(id) => void sendToDiscord('promotion', id)}
                 />
               ) : null}
+                </>
+              )}
             </div>
           </div>
         </div>

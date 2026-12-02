@@ -356,78 +356,11 @@ router.get('/api/carriers/:id', async (req, res) => {
   }
 });
 
-router.post('/api/carriers/claim', requireAuth, async (req, res) => {
-  const marketId = String(req.body?.market_id ?? '').trim();
-  if (!/^\d+$/.test(marketId)) {
-    res.status(400).json({ error: 'Valid carrier market_id is required.' });
-    return;
-  }
-
-  try {
-    const [stRows] = await pool.query(
-      'SELECT market_id, name, is_carrier FROM stations WHERE market_id = ? LIMIT 1',
-      [marketId]
-    );
-    if (stRows.length === 0 || Number(stRows[0].is_carrier) !== 1) {
-      res.status(404).json({ error: 'Fleet Carrier not found in EDDN data yet.' });
-      return;
-    }
-
-    const [existing] = await pool.query(
-      'SELECT user_id, status, challenge_commodity, challenge_price FROM carrier_claims WHERE market_id = ? LIMIT 1',
-      [marketId]
-    );
-
-    if (
-      existing.length > 0 &&
-      existing[0].status === 'verified' &&
-      Number(existing[0].user_id) !== req.user.id
-    ) {
-      res.status(409).json({ error: 'This Fleet Carrier is already verified by another CMDR.' });
-      return;
-    }
-
-    if (existing.length > 0 && Number(existing[0].user_id) === req.user.id) {
-      res.json({
-        claim: {
-          market_id: marketId,
-          callsign: stRows[0].name,
-          status: existing[0].status,
-          challenge_commodity: existing[0].challenge_commodity,
-          challenge_price: Number(existing[0].challenge_price),
-        },
-      });
-      return;
-    }
-
-    // Link carrier without requiring an arbitrary price-number challenge.
-    // Ownership is verified automatically via the Ornis EDMC Sync plugin.
-    await pool.query(
-      `INSERT INTO carrier_claims (market_id, user_id, callsign, status, challenge_commodity, challenge_price)
-       VALUES (?, ?, ?, 'pending', '', 0)
-       ON DUPLICATE KEY UPDATE
-         user_id = VALUES(user_id),
-         callsign = VALUES(callsign),
-         status = 'pending',
-         challenge_commodity = '',
-         challenge_price = 0,
-         verified_at = NULL`,
-      [marketId, req.user.id, stRows[0].name]
-    );
-
-    res.status(201).json({
-      claim: {
-        market_id: marketId,
-        callsign: stRows[0].name,
-        status: 'pending',
-        challenge_commodity: '',
-        challenge_price: 0,
-      },
-    });
-  } catch (err) {
-    console.error('[API] /api/carriers/claim error:', err.message);
-    res.status(500).json({ error: 'Failed to initiate carrier claim' });
-  }
+router.post('/api/carriers/claim', requireAuth, async (_req, res) => {
+  res.status(403).json({
+    error:
+      'Fleet Carriers must be linked and verified via the Ornis EDMC Sync plugin. Download load.py from your Dashboard, paste your Sync Token into EDMC, and open Carrier Management in-game.',
+  });
 });
 
 router.post('/api/carriers/verify', requireAuth, async (req, res) => {
@@ -623,8 +556,15 @@ router.put('/api/carriers/:marketId/settings', requireAuth, async (req, res) => 
       'SELECT user_id, status FROM carrier_claims WHERE market_id = ? LIMIT 1',
       [marketId]
     );
-    if (claims.length === 0 || Number(claims[0].user_id) !== req.user.id) {
-      res.status(403).json({ error: 'Claim this Fleet Carrier on your account before editing its settings.' });
+    if (
+      claims.length === 0 ||
+      Number(claims[0].user_id) !== req.user.id ||
+      claims[0].status !== 'verified'
+    ) {
+      res.status(403).json({
+        error:
+          'Verify ownership of this Fleet Carrier via the Ornis EDMC Sync plugin before editing its settings.',
+      });
       return;
     }
 
@@ -736,12 +676,15 @@ router.post('/api/carriers/:marketId/discord', requireAuth, async (req, res) => 
        LEFT JOIN systems s ON s.system_address = st.system_address
        LEFT JOIN carrier_eddn_meta cem ON cem.market_id = cc.market_id
        LEFT JOIN carrier_settings cs ON cs.market_id = cc.market_id
-       WHERE cc.market_id = ? AND cc.user_id = ?
+       WHERE cc.market_id = ? AND cc.user_id = ? AND cc.status = 'verified'
        LIMIT 1`,
       [marketId, req.user.id]
     );
     if (rows.length === 0) {
-      res.status(403).json({ error: 'Claim this Fleet Carrier before sending Discord notifications.' });
+      res.status(403).json({
+        error:
+          'Verify ownership of this Fleet Carrier via the Ornis EDMC Sync plugin before sending Discord notifications.',
+      });
       return;
     }
 

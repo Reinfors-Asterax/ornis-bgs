@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import {
   BadgeCheck,
+  Download,
   Megaphone,
   Package,
   Plus,
-  Search,
   ShieldCheck,
   Trash2,
   X,
@@ -13,7 +13,6 @@ import type {
   AuthUser,
   CarrierClaim,
   CarrierPromotion,
-  CarrierSearchItem,
   StationMarketItem,
 } from '../types';
 import { formatNumber, formatRelativeTime, formatUtcTime } from '../lib/format';
@@ -30,17 +29,16 @@ export function CarrierPromoSection({
   user,
   claims,
   onRequireAuth,
-  onRefreshClaims,
   onInspectSystem,
 }: CarrierPromoSectionProps) {
   const [promotions, setPromotions] = useState<CarrierPromotion[]>([]);
   const [loading, setLoading] = useState(true);
   const [composerOpen, setComposerOpen] = useState(false);
 
+  const verifiedClaims = claims.filter((c) => c.status === 'verified');
+
   // Composer state
-  const [carrierQuery, setCarrierQuery] = useState('');
-  const [carrierResults, setCarrierResults] = useState<CarrierSearchItem[]>([]);
-  const [selectedCarrier, setSelectedCarrier] = useState<CarrierSearchItem | null>(null);
+  const [selectedCarrier, setSelectedCarrier] = useState<CarrierClaim | null>(null);
   const [carrierMarket, setCarrierMarket] = useState<StationMarketItem[]>([]);
   const [marketLoading, setMarketLoading] = useState(false);
   const [selectedCommodityId, setSelectedCommodityId] = useState<string>('');
@@ -48,8 +46,6 @@ export function CarrierPromoSection({
   const [note, setNote] = useState('');
   const [hours, setHours] = useState('24');
   const [submitting, setSubmitting] = useState(false);
-  const [claimBusy, setClaimBusy] = useState(false);
-  const [activeClaim, setActiveClaim] = useState<CarrierClaim | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'err' | 'ok'; text: string } | null>(null);
 
   async function loadPromotions() {
@@ -70,23 +66,15 @@ export function CarrierPromoSection({
 
   useEffect(() => {
     if (!composerOpen) return;
-    const id = window.setTimeout(() => {
-      fetch(`/api/carriers/search?q=${encodeURIComponent(carrierQuery.trim())}&limit=12`)
-        .then((res) =>
-          res.ok ? (res.json() as Promise<{ data: CarrierSearchItem[] }>) : { data: [] }
-        )
-        .then((json) => setCarrierResults(json.data))
-        .catch(() => {});
-    }, 220);
-    return () => window.clearTimeout(id);
-  }, [composerOpen, carrierQuery]);
+    if (!selectedCarrier && verifiedClaims.length > 0) {
+      void selectCarrier(verifiedClaims[0]);
+    }
+  }, [composerOpen, verifiedClaims.length]);
 
-  async function selectCarrier(carrier: CarrierSearchItem) {
+  async function selectCarrier(carrier: CarrierClaim) {
     setSelectedCarrier(carrier);
     setSelectedCommodityId('');
     setFeedback(null);
-    const existingClaim = claims.find((c) => c.market_id === carrier.market_id) ?? null;
-    setActiveClaim(existingClaim);
 
     setMarketLoading(true);
     try {
@@ -102,54 +90,6 @@ export function CarrierPromoSection({
       }
     } finally {
       setMarketLoading(false);
-    }
-  }
-
-  async function startOwnershipChallenge() {
-    if (!selectedCarrier) return;
-    setClaimBusy(true);
-    setFeedback(null);
-    try {
-      const res = await fetch('/api/carriers/claim', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({ market_id: selectedCarrier.market_id }),
-      });
-      const json = (await res.json()) as { claim?: CarrierClaim; error?: string };
-      if (!res.ok || !json.claim) {
-        setFeedback({ tone: 'err', text: json.error || 'Could not start verification.' });
-        return;
-      }
-      setActiveClaim(json.claim);
-      onRefreshClaims();
-    } finally {
-      setClaimBusy(false);
-    }
-  }
-
-  async function checkOwnershipChallenge() {
-    if (!selectedCarrier) return;
-    setClaimBusy(true);
-    setFeedback(null);
-    try {
-      const res = await fetch('/api/carriers/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({ market_id: selectedCarrier.market_id }),
-      });
-      const json = (await res.json()) as { verified?: boolean; error?: string };
-      if (!res.ok || !json.verified) {
-        setFeedback({ tone: 'err', text: json.error || 'Verification not detected yet.' });
-        return;
-      }
-      setActiveClaim((prev) => (prev ? { ...prev, status: 'verified' } : prev));
-      setFeedback({ tone: 'ok', text: `Ownership verified for ${selectedCarrier.name}!` });
-      onRefreshClaims();
-      void loadPromotions();
-    } finally {
-      setClaimBusy(false);
     }
   }
 
@@ -242,119 +182,65 @@ export function CarrierPromoSection({
       </div>
 
       {user && composerOpen ? (
+        verifiedClaims.length === 0 ? (
+          <div className="promo-composer">
+            <div className="promo-verify-box">
+              <div style={{ fontSize: '0.84rem', lineHeight: 1.5 }}>
+                <strong>Verify your Fleet Carrier first:</strong>
+                <p className="muted" style={{ margin: '4px 0 0' }}>
+                  Only verified Fleet Carrier owners can publish hauling orders. Download the Ornis
+                  EDMC Sync plugin, paste your Sync Token from the <strong>Dashboard</strong>, and
+                  open Carrier Management in-game to link and verify automatically.
+                </p>
+              </div>
+              <a
+                href="/api/edmc/plugin"
+                download="load.py"
+                className="btn btn-primary btn-sm"
+                style={{ textDecoration: 'none', flexShrink: 0 }}
+              >
+                <Download size={13} aria-hidden="true" />
+                <span>Download load.py</span>
+              </a>
+            </div>
+          </div>
+        ) : (
         <form className="promo-composer" onSubmit={(e) => void publishPromotion(e)}>
           <div className="promo-composer-step">
             <label className="trade-field">
-              <span>1. Find your Fleet Carrier (from EDDN)</span>
-              <div className="input-wrap">
-                <Search size={15} className="input-icon" aria-hidden="true" />
-                <input
-                  type="search"
-                  className="field"
-                  placeholder="Search callsign (e.g. K4V-91B) or system..."
-                  value={carrierQuery}
-                  onChange={(e) => setCarrierQuery(e.target.value)}
-                />
-              </div>
-            </label>
-
-            {carrierResults.length > 0 && !selectedCarrier ? (
-              <div className="promo-carrier-picks">
-                {carrierResults.map((c) => (
-                  <button
-                    key={c.market_id}
-                    type="button"
-                    className="result-card"
-                    onClick={() => void selectCarrier(c)}
-                  >
-                    <div className="list-item-top">
-                      <span>{c.name}</span>
-                      <span className="mono muted" style={{ fontSize: '0.74rem' }}>
-                        {c.market_items} items
-                      </span>
-                    </div>
-                    <div className="list-item-sub">
-                      <span>{c.system_name}</span>
-                      <span>{c.claim_status === 'verified' ? 'Verified' : 'EDDN'}</span>
-                    </div>
-                  </button>
+              <span>1. Select your Verified Fleet Carrier</span>
+              <select
+                className="api-param-input"
+                value={selectedCarrier?.market_id ?? ''}
+                onChange={(e) => {
+                  const found = verifiedClaims.find((c) => c.market_id === e.target.value);
+                  if (found) void selectCarrier(found);
+                }}
+              >
+                {verifiedClaims.map((c) => (
+                  <option key={c.market_id} value={c.market_id}>
+                    {c.callsign}
+                    {c.system_name ? ` — ${c.system_name}` : ''}
+                  </option>
                 ))}
-              </div>
-            ) : null}
+              </select>
+            </label>
           </div>
 
           {selectedCarrier ? (
             <>
               <div className="promo-selected-bar">
                 <div>
-                  <strong>{selectedCarrier.name}</strong>{' '}
-                  <span className="muted">in {selectedCarrier.system_name}</span>
-                  {activeClaim?.status === 'verified' ? (
-                    <span className="state-pill state-ok" style={{ marginInlineStart: '8px' }}>
-                      <BadgeCheck size={12} aria-hidden="true" />
-                      <span>Verified Owner</span>
-                    </span>
+                  <strong className="mono">{selectedCarrier.callsign}</strong>{' '}
+                  {selectedCarrier.system_name ? (
+                    <span className="muted">in {selectedCarrier.system_name}</span>
                   ) : null}
+                  <span className="state-pill state-ok" style={{ marginInlineStart: '8px' }}>
+                    <BadgeCheck size={12} aria-hidden="true" />
+                    <span>Verified Owner</span>
+                  </span>
                 </div>
-                <button
-                  type="button"
-                  className="link-btn"
-                  style={{ fontSize: '0.8rem' }}
-                  onClick={() => {
-                    setSelectedCarrier(null);
-                    setCarrierMarket([]);
-                    setActiveClaim(null);
-                  }}
-                >
-                  Change carrier
-                </button>
               </div>
-
-              {/* Automatic Ownership Verification via Ornis EDMC Plugin */}
-              {activeClaim?.status !== 'verified' ? (
-                <div className="promo-verify-box">
-                  <div style={{ fontSize: '0.82rem' }}>
-                    <strong>Verify ownership (optional, earns Verified badge):</strong>
-                    {activeClaim ? (
-                      <p className="muted" style={{ margin: '4px 0 0' }}>
-                        Carrier linked. To verify <strong>{selectedCarrier.name}</strong> automatically
-                        without entering any price numbers, download the{' '}
-                        <a href="/api/edmc/plugin" download="load.py">
-                          Ornis EDMC Sync plugin
-                        </a>{' '}
-                        and paste your Sync Token from the <strong>Dashboard</strong>, then open
-                        Carrier Management in-game.
-                      </p>
-                    ) : (
-                      <p className="muted" style={{ margin: '4px 0 0' }}>
-                        Link {selectedCarrier.name} to your account, then verify automatically via
-                        the Ornis EDMC Sync plugin so no one else can claim it.
-                      </p>
-                    )}
-                  </div>
-                  <div style={{ display: 'inline-flex', gap: '8px', flexShrink: 0 }}>
-                    {!activeClaim ? (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        disabled={claimBusy}
-                        onClick={() => void startOwnershipChallenge()}
-                      >
-                        Link carrier
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        disabled={claimBusy}
-                        onClick={() => void checkOwnershipChallenge()}
-                      >
-                        {claimBusy ? 'Checking...' : 'Check Sync'}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ) : null}
 
               <div className="trade-form-grid">
                 <label className="trade-field">
@@ -448,6 +334,7 @@ export function CarrierPromoSection({
             </>
           ) : null}
         </form>
+        )
       ) : null}
 
       {loading ? (

@@ -95,13 +95,16 @@ router.post('/api/promotions', requireAuth, async (req, res) => {
       return;
     }
 
-    // Block promoting a carrier that is verified as owned by a different CMDR
+    // Only verified Fleet Carrier owners (linked via EDMC Sync plugin) may promote orders
     const [claimRows] = await pool.query(
       "SELECT user_id FROM carrier_claims WHERE market_id = ? AND status = 'verified' LIMIT 1",
       [marketId]
     );
-    if (claimRows.length > 0 && Number(claimRows[0].user_id) !== req.user.id) {
-      res.status(403).json({ error: 'This Fleet Carrier is verified as owned by another CMDR.' });
+    if (claimRows.length === 0 || Number(claimRows[0].user_id) !== req.user.id) {
+      res.status(403).json({
+        error:
+          'Only the verified owner of this Fleet Carrier can publish orders. Link and verify your carrier with the Ornis EDMC Sync plugin first.',
+      });
       return;
     }
 
