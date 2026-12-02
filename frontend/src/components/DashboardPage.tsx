@@ -40,7 +40,8 @@ interface DashboardPageProps {
   onAccountDeleted: () => void;
 }
 
-type RightPanelTab = 'overrides' | 'promotions' | 'account';
+type DashView = 'carriers' | 'account';
+type RightPanelTab = 'overrides' | 'promotions';
 
 const DOCKING_OPTIONS: { id: DockingAccess; label: string }[] = [
   { id: 'all', label: 'All' },
@@ -85,6 +86,7 @@ export function DashboardPage({
   onLogout,
   onAccountDeleted,
 }: DashboardPageProps) {
+  const [dashView, setDashView] = useState<DashView>('carriers');
   const [rightTab, setRightTab] = useState<RightPanelTab>('overrides');
   const [carriers, setCarriers] = useState<DashboardCarrier[]>([]);
   const [promotions, setPromotions] = useState<CarrierPromotion[]>([]);
@@ -420,28 +422,150 @@ export function DashboardPage({
       <header className="dash-header">
         <div>
           <span className="dash-eyebrow">CMDR {user.username}</span>
-          <h1 className="dash-title">Fleet Carrier Deck</h1>
+          <h1 className="dash-title">
+            {dashView === 'account' ? 'Account & Security' : 'Fleet Carrier Deck'}
+          </h1>
         </div>
         <div className="dash-header-actions">
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => void loadDashboard()}
-            disabled={loading}
-          >
-            <RefreshCw size={13} aria-hidden="true" />
-            <span>Sync</span>
-          </button>
-          <button
-            type="button"
-            className={addOpen ? 'btn btn-sm' : 'btn btn-primary btn-sm'}
-            onClick={() => setAddOpen((prev) => !prev)}
-          >
-            {addOpen ? <X size={14} aria-hidden="true" /> : <Plus size={14} aria-hidden="true" />}
-            <span>{addOpen ? 'Close' : 'Link Carrier'}</span>
-          </button>
+          <div className="dash-seg-tabs" style={{ gridTemplateColumns: '1fr 1fr' }} role="tablist" aria-label="Dashboard view">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={dashView === 'carriers'}
+              className={dashView === 'carriers' ? 'dash-seg-tab active' : 'dash-seg-tab'}
+              onClick={() => setDashView('carriers')}
+            >
+              <Package size={13} aria-hidden="true" />
+              <span>Carriers</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={dashView === 'account'}
+              className={dashView === 'account' ? 'dash-seg-tab active' : 'dash-seg-tab'}
+              onClick={() => {
+                setDashView('account');
+                setAddOpen(false);
+              }}
+            >
+              <User size={13} aria-hidden="true" />
+              <span>Account</span>
+            </button>
+          </div>
+          {dashView === 'carriers' ? (
+            <>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void loadDashboard()}
+                disabled={loading}
+              >
+                <RefreshCw size={13} aria-hidden="true" />
+                <span>Sync</span>
+              </button>
+              <button
+                type="button"
+                className={addOpen ? 'btn btn-sm' : 'btn btn-primary btn-sm'}
+                onClick={() => setAddOpen((prev) => !prev)}
+              >
+                {addOpen ? <X size={14} aria-hidden="true" /> : <Plus size={14} aria-hidden="true" />}
+                <span>{addOpen ? 'Close' : 'Link Carrier'}</span>
+              </button>
+            </>
+          ) : null}
         </div>
       </header>
+
+      {dashView === 'account' ? (
+        <section className="dash-panel" style={{ maxInlineSize: '640px' }} aria-label="Account and recovery settings">
+          <div className="dash-telemetry-row" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))' }}>
+            <div className="dash-telemetry-item">
+              <span className="dash-telemetry-label">Commander</span>
+              <span className="dash-telemetry-val">{user.username}</span>
+            </div>
+            <div className="dash-telemetry-item">
+              <span className="dash-telemetry-label">Verification</span>
+              <span className="dash-telemetry-val">{user.asterlyth_status || 'verified'}</span>
+            </div>
+            <div className="dash-telemetry-item">
+              <span className="dash-telemetry-label">Linked Carriers</span>
+              <span className="dash-telemetry-val mono">{carriers.length}</span>
+            </div>
+          </div>
+
+          <div className="dash-promo-box">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <strong style={{ fontSize: '0.88rem' }}>Account Recovery Key</strong>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={recoveryBusy}
+                onClick={() => void regenerateRecoveryKey()}
+              >
+                {recoveryBusy ? 'Generating...' : recoveryKey ? 'Rotate Key' : 'Generate New Key'}
+              </button>
+            </div>
+            <p className="muted" style={{ margin: 0, fontSize: '0.82rem', lineHeight: 1.5 }}>
+              Ornis does not collect or store email addresses. Save a Recovery Key in your password
+              manager — it recovers both your username and password if you ever lose access.
+            </p>
+            {recoveryKey ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', paddingBlockStart: '4px' }}>
+                <code className="mono" style={{ fontSize: '0.9rem', fontWeight: 600 }}>
+                  {recoveryKey}
+                </code>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void copyRecoveryKey()}
+                >
+                  {copiedRecovery ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                  <span>{copiedRecovery ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+            ) : null}
+          </div>
+
+          <div className="dash-card-foot" style={{ paddingBlockStart: '12px', borderTop: '1px solid var(--border)' }}>
+            <button type="button" className="btn btn-sm" onClick={onLogout}>
+              <LogOut size={13} aria-hidden="true" />
+              <span>Sign out</span>
+            </button>
+
+            {confirmDelete ? (
+              <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center' }}>
+                <span className="muted" style={{ fontSize: '0.78rem' }}>Delete account?</span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setConfirmDelete(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ color: 'var(--err)', borderColor: 'var(--err)' }}
+                  disabled={deletingAccount}
+                  onClick={() => void deleteAccount()}
+                >
+                  {deletingAccount ? 'Deleting...' : 'Confirm Delete'}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="link-btn"
+                style={{ fontSize: '0.8rem', color: 'var(--err)' }}
+                onClick={() => setConfirmDelete(true)}
+              >
+                Delete account
+              </button>
+            )}
+          </div>
+        </section>
+      ) : (
+        <>
 
       {/* Inline Carrier Claim Drawer */}
       {addOpen ? (
@@ -738,10 +862,10 @@ export function DashboardPage({
             </section>
           </div>
 
-          {/* RIGHT COLUMN: OPTIONAL OVERRIDES, PROMOTIONS & ACCOUNT */}
+          {/* RIGHT COLUMN: OPTIONAL OVERRIDES & PROMOTIONS */}
           <div className="dash-col">
             <div className="dash-panel">
-              <div className="dash-seg-tabs" role="tablist" aria-label="Carrier management">
+              <div className="dash-seg-tabs" style={{ gridTemplateColumns: '1fr 1fr' }} role="tablist" aria-label="Carrier management">
                 <button
                   type="button"
                   role="tab"
@@ -761,16 +885,6 @@ export function DashboardPage({
                 >
                   <Megaphone size={13} aria-hidden="true" />
                   <span>Promotions ({promotions.length})</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={rightTab === 'account'}
-                  className={rightTab === 'account' ? 'dash-seg-tab active' : 'dash-seg-tab'}
-                  onClick={() => setRightTab('account')}
-                >
-                  <User size={13} aria-hidden="true" />
-                  <span>Account</span>
                 </button>
               </div>
 
@@ -1105,95 +1219,11 @@ export function DashboardPage({
                   </div>
                 </div>
               ) : null}
-
-              {/* SUB-TAB 3: ACCOUNT */}
-              {rightTab === 'account' ? (
-                <div className="dash-form">
-                  <div className="dash-telemetry-row" style={{ gridTemplateColumns: '1fr 1fr' }}>
-                    <div className="dash-telemetry-item">
-                      <span className="dash-telemetry-label">Commander</span>
-                      <span className="dash-telemetry-val">{user.username}</span>
-                    </div>
-                    <div className="dash-telemetry-item">
-                      <span className="dash-telemetry-label">Status</span>
-                      <span className="dash-telemetry-val">{user.asterlyth_status || 'verified'}</span>
-                    </div>
-                  </div>
-
-                  <div className="dash-promo-box">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                      <strong style={{ fontSize: '0.84rem' }}>Account Recovery Key</strong>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        disabled={recoveryBusy}
-                        onClick={() => void regenerateRecoveryKey()}
-                      >
-                        {recoveryBusy ? 'Generating...' : recoveryKey ? 'Rotate Key' : 'Generate New Key'}
-                      </button>
-                    </div>
-                    <p className="muted" style={{ margin: 0, fontSize: '0.78rem', lineHeight: 1.45 }}>
-                      Since Ornis doesn&apos;t store email, your Recovery Key (or a verified Fleet
-                      Carrier via EDDN) lets you recover both your username and password.
-                    </p>
-                    {recoveryKey ? (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                        <code className="mono" style={{ fontSize: '0.86rem', fontWeight: 600 }}>
-                          {recoveryKey}
-                        </code>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => void copyRecoveryKey()}
-                        >
-                          {copiedRecovery ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
-                          <span>{copiedRecovery ? 'Copied' : 'Copy'}</span>
-                        </button>
-                      </div>
-                    ) : null}
-                  </div>
-
-                  <div className="dash-card-foot" style={{ paddingBlockStart: '12px', borderTop: '1px solid var(--border)' }}>
-                    <button type="button" className="btn btn-sm" onClick={onLogout}>
-                      <LogOut size={13} aria-hidden="true" />
-                      <span>Sign out</span>
-                    </button>
-
-                    {confirmDelete ? (
-                      <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center' }}>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => setConfirmDelete(false)}
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          style={{ color: 'var(--err)', borderColor: 'var(--err)' }}
-                          disabled={deletingAccount}
-                          onClick={() => void deleteAccount()}
-                        >
-                          {deletingAccount ? 'Deleting...' : 'Confirm Delete'}
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        className="link-btn"
-                        style={{ fontSize: '0.78rem', color: 'var(--err)' }}
-                        onClick={() => setConfirmDelete(true)}
-                      >
-                        Delete account
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ) : null}
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );
