@@ -1231,11 +1231,13 @@ export function ExplorerPage({
                     </span>
                   </div>
                   <div>
-                    <span className="banner-stat-label">Mission Focus</span>
+                    <span className="banner-stat-label">Mission Chance</span>
                     <span className="banner-stat-val">
                       {activeMassacreGroup.bestPurity === 1
-                        ? '100% Focused (only target in 10 Ly)'
-                        : `~${Math.round(100 / activeMassacreGroup.bestPurity)}% Split (${activeMassacreGroup.bestPurity} pirate systems in 10 Ly)`}
+                        ? 'High (all pirate missions target here)'
+                        : activeMassacreGroup.bestPurity === 2
+                          ? 'Medium (missions split with 1 other system)'
+                          : `Low (missions split with ${activeMassacreGroup.bestPurity - 1} other systems)`}
                     </span>
                   </div>
                 </div>
@@ -1272,7 +1274,7 @@ export function ExplorerPage({
                         <th>Source System (Take Missions Here)</th>
                         <th>Distance to {activeMassacreGroup.target.name}</th>
                         <th>Mission Factions</th>
-                        <th>Mission Focus</th>
+                        <th>Mission Chance</th>
                         <th>Security</th>
                       </tr>
                     </thead>
@@ -1325,34 +1327,40 @@ export function ExplorerPage({
                           <td>
                             {(() => {
                               const n = hub.anarchy_targets_10ly ?? 1;
-                              const pct = Math.round(100 / n);
                               return n === 1 ? (
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
                                   <span
                                     className="state-pill state-ok"
                                     style={{ whiteSpace: 'nowrap', alignSelf: 'flex-start' }}
                                   >
-                                    100% Focused
+                                    High
                                   </span>
                                   <span className="muted" style={{ fontSize: '0.73rem' }}>
-                                    Only pirate system in 10 Ly
+                                    All pirate missions target here
+                                  </span>
+                                </div>
+                              ) : n === 2 ? (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                  <span
+                                    className="state-pill state-warn"
+                                    style={{ whiteSpace: 'nowrap', alignSelf: 'flex-start' }}
+                                  >
+                                    Medium
+                                  </span>
+                                  <span className="muted" style={{ fontSize: '0.73rem' }}>
+                                    Missions split with 1 other system
                                   </span>
                                 </div>
                               ) : (
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
                                   <span
-                                    className={
-                                      n === 2
-                                        ? 'state-pill state-warn'
-                                        : 'state-pill state-neutral'
-                                    }
+                                    className="state-pill state-neutral"
                                     style={{ whiteSpace: 'nowrap', alignSelf: 'flex-start' }}
-                                    title="Stations generate massacre missions for every pirate system within 10 Ly, splitting your mission board odds."
                                   >
-                                    ~{pct}% Split
+                                    Low
                                   </span>
                                   <span className="muted" style={{ fontSize: '0.73rem' }}>
-                                    Split across {n} pirate systems in 10 Ly
+                                    Missions split with {n - 1} other systems
                                   </span>
                                 </div>
                               );
@@ -1420,19 +1428,15 @@ export function ExplorerPage({
                         </span>
                         {group.bestPurity === 1 ? (
                           <span className="state-pill state-ok" style={{ whiteSpace: 'nowrap' }}>
-                            100% Focused
+                            High Chance
+                          </span>
+                        ) : group.bestPurity === 2 ? (
+                          <span className="state-pill state-warn" style={{ whiteSpace: 'nowrap' }}>
+                            Medium Chance
                           </span>
                         ) : (
-                          <span
-                            className={
-                              group.bestPurity === 2
-                                ? 'state-pill state-warn'
-                                : 'state-pill state-neutral'
-                            }
-                            style={{ whiteSpace: 'nowrap' }}
-                            title={`Mission board splits across ${group.bestPurity} pirate systems within 10 Ly`}
-                          >
-                            ~{Math.round(100 / group.bestPurity)}% Board Share
+                          <span className="state-pill state-neutral" style={{ whiteSpace: 'nowrap' }}>
+                            Low Chance
                           </span>
                         )}
                       </div>

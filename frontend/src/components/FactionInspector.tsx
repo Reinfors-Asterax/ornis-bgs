@@ -748,7 +748,7 @@ export function FactionInspector({
                     <th>Take Missions From (Hub)</th>
                     <th>→ Hunt In (Target)</th>
                     <th>Stack</th>
-                    <th>Mission Focus</th>
+                    <th>Mission Chance</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -810,34 +810,40 @@ export function FactionInspector({
                       <td>
                         {(() => {
                           const n = hub.anarchy_targets_10ly ?? 1;
-                          const pct = Math.round(100 / n);
                           return n === 1 ? (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
                               <span
                                 className="state-pill state-ok"
                                 style={{ whiteSpace: 'nowrap', alignSelf: 'flex-start' }}
                               >
-                                100% Focused
+                                High
                               </span>
                               <span className="muted" style={{ fontSize: '0.73rem' }}>
-                                Only pirate system in 10 Ly
+                                All pirate missions target here
+                              </span>
+                            </div>
+                          ) : n === 2 ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                              <span
+                                className="state-pill state-warn"
+                                style={{ whiteSpace: 'nowrap', alignSelf: 'flex-start' }}
+                              >
+                                Medium
+                              </span>
+                              <span className="muted" style={{ fontSize: '0.73rem' }}>
+                                Missions split with 1 other system
                               </span>
                             </div>
                           ) : (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
                               <span
-                                className={
-                                  n === 2
-                                    ? 'state-pill state-warn'
-                                    : 'state-pill state-neutral'
-                                }
+                                className="state-pill state-neutral"
                                 style={{ whiteSpace: 'nowrap', alignSelf: 'flex-start' }}
-                                title="Stations generate massacre missions for every pirate system within 10 Ly, splitting your mission board odds."
                               >
-                                ~{pct}% Split
+                                Low
                               </span>
                               <span className="muted" style={{ fontSize: '0.73rem' }}>
-                                Split across {n} pirate systems in 10 Ly
+                                Missions split with {n - 1} other systems
                               </span>
                             </div>
                           );
