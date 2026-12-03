@@ -34,7 +34,7 @@ router.get('/api/stats', async (_req, res) => {
   }
 
   try {
-    const [[sysCount], [facCount], [conflictCount], [latestTick], [recentSys], [recentMkt]] =
+    const [[sysCount], [facCount], [conflictCount], [latestTick], [recentSys], [recentMkt], [latestSys]] =
       await Promise.all([
         pool.query('SELECT COUNT(*) AS total FROM systems'),
         pool.query('SELECT COUNT(*) AS total FROM factions'),
@@ -46,6 +46,7 @@ router.get('/api/stats', async (_req, res) => {
         pool.query(
           'SELECT COUNT(DISTINCT market_id) AS total FROM station_markets WHERE updated_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 15 MINUTE)'
         ),
+        pool.query('SELECT MAX(updated_at) AS latest FROM systems'),
       ]);
 
     const payload = {
@@ -55,6 +56,7 @@ router.get('/api/stats', async (_req, res) => {
       latestTick: latestTick[0]?.tick_time ?? null,
       recentSystems15m: Number(recentSys[0]?.total ?? 0),
       recentMarkets15m: Number(recentMkt[0]?.total ?? 0),
+      latestSystemUpdate: latestSys[0]?.latest ?? null,
     };
     statsCache = { data: payload, expiresAt: now + 60000 };
     setPublicCache(res, 30, 60);

@@ -5,6 +5,7 @@ export interface BgsStats {
   latestTick: string | null;
   recentSystems15m?: number;
   recentMarkets15m?: number;
+  latestSystemUpdate?: string | null;
 }
 
 export interface SystemSummary {

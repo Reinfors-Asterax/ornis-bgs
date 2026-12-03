@@ -672,6 +672,28 @@ export function ExplorerPage({
               </span>
             </>
           ) : null}
+          {stats?.latestSystemUpdate ? (
+            <>
+              <span className="ops-ribbon-sep" aria-hidden="true" />
+              <span
+                className="ops-ribbon-stat"
+                title={`Latest EDDN system ingestion: ${formatUtcTime(stats.latestSystemUpdate)}`}
+              >
+                <span className="muted">Freshness:</span>
+                <strong
+                  className="mono"
+                  style={{
+                    color:
+                      Date.now() - new Date(stats.latestSystemUpdate).getTime() < 10 * 60 * 1000
+                        ? 'var(--ok)'
+                        : 'var(--accent)',
+                  }}
+                >
+                  {formatRelativeTime(stats.latestSystemUpdate)}
+                </strong>
+              </span>
+            </>
+          ) : null}
         </div>
 
         <div style={{ position: 'relative' }}>

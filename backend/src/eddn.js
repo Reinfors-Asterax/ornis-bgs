@@ -996,26 +996,85 @@ async function warmCaches() {
   }
 }
 
+const eddnMetrics = {
+  processed: 0,
+  droppedBgs: 0,
+  droppedMarkets: 0,
+  activeWorkers: 0,
+  bgsQueued: 0,
+  marketQueued: 0,
+  avgLatencyMs: 0,
+  lastProcessedAt: null,
+};
+
+export function getEddnMetrics() {
+  return { ...eddnMetrics };
+}
+
 export async function startEddnListener() {
   await warmCaches();
 
   const sock = new zmq.Subscriber();
   sock.connect(EDDN_URL);
   sock.subscribe('');
-  console.log(`[EDDN] Subscribed to ${EDDN_URL} (concurrency=${WORKER_CONCURRENCY})`);
+  console.log(`[EDDN] Subscribed to ${EDDN_URL} (concurrency=${WORKER_CONCURRENCY}, maxQueue=${MAX_PENDING_QUEUE})`);
 
-  let processed = 0;
-  let activeWorkers = 0;
+  let lastOverloadWarnMs = 0;
   const inFlightBySystem = new Map();
-  const queue = [];
+  const bgsQueue = [];
+  const marketQueue = [];
+
+  function syncQueueMetrics() {
+    eddnMetrics.bgsQueued = bgsQueue.length;
+    eddnMetrics.marketQueued = marketQueue.length;
+  }
+
+  function warnIfOverloaded(droppedKind = null) {
+    const now = Date.now();
+    const total = bgsQueue.length + marketQueue.length;
+    const highWater = Math.floor(MAX_PENDING_QUEUE * 0.75);
+    if ((droppedKind || total >= highWater) && now - lastOverloadWarnMs >= 30_000) {
+      lastOverloadWarnMs = now;
+      console.warn(
+        `[EDDN] Overload warning: queued=${bgsQueue.length} bgs + ${marketQueue.length} mkts / ${MAX_PENDING_QUEUE}, dropped=${eddnMetrics.droppedBgs} bgs + ${eddnMetrics.droppedMarkets} mkts, avgLatency=${eddnMetrics.avgLatencyMs}ms`
+      );
+    }
+  }
+
+  function enqueueJob(kind, job) {
+    if (bgsQueue.length + marketQueue.length >= MAX_PENDING_QUEUE) {
+      if (marketQueue.length > 0) {
+        marketQueue.shift();
+        eddnMetrics.droppedMarkets += 1;
+        warnIfOverloaded('market');
+      } else if (bgsQueue.length > 0) {
+        bgsQueue.shift();
+        eddnMetrics.droppedBgs += 1;
+        warnIfOverloaded('bgs');
+      }
+    }
+    if (kind === 'bgs') bgsQueue.push(job);
+    else marketQueue.push(job);
+    syncQueueMetrics();
+    warnIfOverloaded(null);
+  }
+
+  function dequeueNextReady() {
+    const bgsIdx = bgsQueue.findIndex((j) => !j.sysKey || !inFlightBySystem.has(j.sysKey));
+    if (bgsIdx !== -1) return bgsQueue.splice(bgsIdx, 1)[0];
+    const mktIdx = marketQueue.findIndex((j) => !j.sysKey || !inFlightBySystem.has(j.sysKey));
+    if (mktIdx !== -1) return marketQueue.splice(mktIdx, 1)[0];
+    return null;
+  }
 
   function drainQueue() {
-    while (activeWorkers < WORKER_CONCURRENCY && queue.length > 0) {
-      const idx = queue.findIndex((job) => !job.sysKey || !inFlightBySystem.has(job.sysKey));
-      if (idx === -1) break;
-      const job = queue.splice(idx, 1)[0];
-      activeWorkers += 1;
+    while (eddnMetrics.activeWorkers < WORKER_CONCURRENCY && (bgsQueue.length > 0 || marketQueue.length > 0)) {
+      const job = dequeueNextReady();
+      if (!job) break;
+      syncQueueMetrics();
+      eddnMetrics.activeWorkers += 1;
       if (job.sysKey) inFlightBySystem.set(job.sysKey, true);
+      const startedAt = Date.now();
 
       const runner =
         job.kind === 'commodity'
@@ -1024,10 +1083,17 @@ export async function startEddnListener() {
 
       void runner
         .then(() => {
-          processed += 1;
-          if (processed % 500 === 0) {
+          const elapsed = Date.now() - startedAt;
+          eddnMetrics.processed += 1;
+          eddnMetrics.avgLatencyMs =
+            eddnMetrics.avgLatencyMs === 0
+              ? elapsed
+              : Math.round(eddnMetrics.avgLatencyMs * 0.85 + elapsed * 0.15);
+          eddnMetrics.lastProcessedAt = new Date().toISOString();
+
+          if (eddnMetrics.processed % 500 === 0) {
             console.log(
-              `[EDDN] Processed ${processed} messages (cached ${systemCache.size} systems, ${factionIdCache.size} factions, ${marketCache.size} markets, queued ${queue.length})`
+              `[EDDN] Processed ${eddnMetrics.processed} msgs (queued=${bgsQueue.length} bgs + ${marketQueue.length} mkts, dropped=${eddnMetrics.droppedBgs} bgs + ${eddnMetrics.droppedMarkets} mkts, avg=${eddnMetrics.avgLatencyMs}ms, cached ${systemCache.size} sys/${marketCache.size} mkts)`
             );
           }
         })
@@ -1035,7 +1101,7 @@ export async function startEddnListener() {
           console.error('[EDDN] Failed to process message:', err.message);
         })
         .finally(() => {
-          activeWorkers -= 1;
+          eddnMetrics.activeWorkers -= 1;
           if (job.sysKey) inFlightBySystem.delete(job.sysKey);
           drainQueue();
         });
@@ -1051,18 +1117,21 @@ export async function startEddnListener() {
       if (schema === JOURNAL_SCHEMA) {
         const evt = payload.message?.event;
         if (!BGS_EVENTS.has(evt) && !STATION_EVENTS.has(evt)) continue;
-        if (queue.length >= MAX_PENDING_QUEUE) queue.shift();
         const sysKey =
           extractBigIntFromRawJson(rawText, 'SystemAddress') ??
           toBigIntString(payload.message?.SystemAddress);
-        queue.push({ kind: 'journal', payload, rawText, sysKey: sysKey ? `sys:${sysKey}` : null });
+        enqueueJob('bgs', {
+          kind: 'journal',
+          payload,
+          rawText,
+          sysKey: sysKey ? `sys:${sysKey}` : null,
+        });
         drainQueue();
       } else if (schema === COMMODITY_SCHEMA) {
-        if (queue.length >= MAX_PENDING_QUEUE) queue.shift();
         const marketId =
           extractBigIntFromRawJson(rawText, 'marketId') ??
           toBigIntString(payload.message?.marketId);
-        queue.push({
+        enqueueJob('market', {
           kind: 'commodity',
           payload,
           rawText,
