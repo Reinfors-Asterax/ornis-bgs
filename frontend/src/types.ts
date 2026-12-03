@@ -480,12 +480,26 @@ export interface SquadronPinnedSystem {
   alerts: SquadronBgsAlert[];
 }
 
+export interface SquadronPinnedFaction {
+  id: number;
+  faction_id: number;
+  faction_name: string;
+  system_count: number;
+  alert_conflicts: boolean;
+  alert_expansion: boolean;
+  alert_retreat: boolean;
+  last_alerted_at: string | null;
+  faction_updated_at: string | null;
+  alerts: SquadronBgsAlert[];
+}
+
 export interface SquadronMeResponse {
   squadron: SquadronInfo | null;
   ranks?: SquadronRank[];
   members?: SquadronMember[];
   ops?: SquadronBgsOp[];
   pinnedSystems?: SquadronPinnedSystem[];
+  pinnedFactions?: SquadronPinnedFaction[];
   myPermissions?: SquadronPermission[];
   isLeader?: boolean;
 }

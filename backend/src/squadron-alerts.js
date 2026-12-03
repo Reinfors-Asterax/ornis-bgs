@@ -9,27 +9,38 @@ import { matchesSystemName } from './native-faction.js';
 
 const PINNED_CACHE_TTL_MS = 60 * 1000;
 let pinnedAddressSet = null;
+let pinnedFactionIdSet = null;
 let pinnedCacheExpiresAt = 0;
 
 export function invalidatePinnedSystemsCache() {
   pinnedAddressSet = null;
+  pinnedFactionIdSet = null;
   pinnedCacheExpiresAt = 0;
 }
 
-async function getPinnedAddressSet() {
+async function ensurePinnedCaches() {
   const now = Date.now();
-  if (pinnedAddressSet && now < pinnedCacheExpiresAt) {
-    return pinnedAddressSet;
+  if (pinnedAddressSet && pinnedFactionIdSet && now < pinnedCacheExpiresAt) {
+    return { addresses: pinnedAddressSet, factionIds: pinnedFactionIdSet };
   }
-  const [rows] = await pool.query(
-    `SELECT DISTINCT p.system_address
-       FROM squadron_pinned_systems p
-       JOIN squadrons sq ON sq.id = p.squadron_id
-      WHERE sq.discord_webhook_url <> ''`
-  );
-  pinnedAddressSet = new Set(rows.map((r) => String(r.system_address)));
+  const [[sysRows], [facRows]] = await Promise.all([
+    pool.query(
+      `SELECT DISTINCT p.system_address
+         FROM squadron_pinned_systems p
+         JOIN squadrons sq ON sq.id = p.squadron_id
+        WHERE sq.discord_webhook_url <> ''`
+    ),
+    pool.query(
+      `SELECT DISTINCT pf.faction_id
+         FROM squadron_pinned_factions pf
+         JOIN squadrons sq ON sq.id = pf.squadron_id
+        WHERE sq.discord_webhook_url <> ''`
+    ),
+  ]);
+  pinnedAddressSet = new Set(sysRows.map((r) => String(r.system_address)));
+  pinnedFactionIdSet = new Set(facRows.map((r) => Number(r.faction_id)));
   pinnedCacheExpiresAt = now + PINNED_CACHE_TTL_MS;
-  return pinnedAddressSet;
+  return { addresses: pinnedAddressSet, factionIds: pinnedFactionIdSet };
 }
 
 export async function sendSquadronDiscord(webhookUrl, squadron, embed) {
@@ -252,67 +263,272 @@ export function buildPinnedSystemAlertEmbed(squadron, pin, evaluation, origin) {
   return embed;
 }
 
-export async function checkSquadronPinnedAlerts(systemAddress) {
+export async function checkSquadronPinnedAlerts(systemAddress, updatedFactionIds = []) {
   try {
-    const pinnedSet = await getPinnedAddressSet();
-    if (!pinnedSet.has(String(systemAddress))) return;
+    const { addresses, factionIds } = await ensurePinnedCaches();
 
-    const [pinRows] = await pool.query(
-      `SELECT p.*, sq.id AS sq_id, sq.name AS sq_name, sq.tag AS sq_tag,
-              sq.avatar_url AS sq_avatar_url, sq.discord_webhook_url AS sq_webhook_url
-         FROM squadron_pinned_systems p
-         JOIN squadrons sq ON sq.id = p.squadron_id
-        WHERE p.system_address = ? AND sq.discord_webhook_url <> ''`,
-      [systemAddress]
-    );
-    if (!pinRows.length) return;
-
-    const snap = await fetchSystemBgsSnapshot(systemAddress);
-    if (!snap) return;
-
-    const origin = getPublicOrigin(null);
-
-    for (const pin of pinRows) {
-      const evaluation = evaluateAlertsFromRows(
-        snap.system,
-        snap.factions,
-        snap.conflicts,
-        pin.watched_faction,
-        pin
+    if (addresses.has(String(systemAddress))) {
+      const [pinRows] = await pool.query(
+        `SELECT p.*, sq.id AS sq_id, sq.name AS sq_name, sq.tag AS sq_tag,
+                sq.avatar_url AS sq_avatar_url, sq.discord_webhook_url AS sq_webhook_url
+           FROM squadron_pinned_systems p
+           JOIN squadrons sq ON sq.id = p.squadron_id
+          WHERE p.system_address = ? AND sq.discord_webhook_url <> ''`,
+        [systemAddress]
       );
+      if (pinRows.length) {
+        const snap = await fetchSystemBgsSnapshot(systemAddress);
+        if (snap) {
+          const origin = getPublicOrigin(null);
+          for (const pin of pinRows) {
+            const evaluation = evaluateAlertsFromRows(
+              snap.system,
+              snap.factions,
+              snap.conflicts,
+              pin.watched_faction,
+              pin
+            );
+            if (evaluation.alerts.length === 0) {
+              if (pin.last_alert_hash) {
+                await pool.query(
+                  `UPDATE squadron_pinned_systems SET last_alert_hash = '' WHERE id = ?`,
+                  [pin.id]
+                );
+              }
+              continue;
+            }
+            if (evaluation.alertHash === pin.last_alert_hash) continue;
 
-      if (evaluation.alerts.length === 0) {
-        if (pin.last_alert_hash) {
-          await pool.query(
-            `UPDATE squadron_pinned_systems SET last_alert_hash = '' WHERE id = ?`,
-            [pin.id]
-          );
+            const squadron = {
+              id: pin.sq_id,
+              name: pin.sq_name,
+              tag: pin.sq_tag || '',
+              avatar_url: pin.sq_avatar_url || '',
+            };
+            const embed = buildPinnedSystemAlertEmbed(squadron, pin, evaluation, origin);
+            const sent = await sendSquadronDiscord(pin.sq_webhook_url, squadron, embed);
+            if (sent.ok) {
+              await pool.query(
+                `UPDATE squadron_pinned_systems
+                    SET last_alert_hash = ?, last_alerted_at = NOW(3)
+                  WHERE id = ?`,
+                [evaluation.alertHash, pin.id]
+              );
+            }
+          }
         }
-        continue;
       }
+    }
 
-      if (evaluation.alertHash === pin.last_alert_hash) {
-        continue;
-      }
+    const matchingFactionIds = updatedFactionIds
+      .map(Number)
+      .filter((id) => Number.isFinite(id) && factionIds.has(id));
+    if (matchingFactionIds.length > 0) {
+      const placeholders = matchingFactionIds.map(() => '?').join(', ');
+      const [facPins] = await pool.query(
+        `SELECT pf.*, sq.id AS sq_id, sq.name AS sq_name, sq.tag AS sq_tag,
+                sq.avatar_url AS sq_avatar_url, sq.discord_webhook_url AS sq_webhook_url
+           FROM squadron_pinned_factions pf
+           JOIN squadrons sq ON sq.id = pf.squadron_id
+          WHERE pf.faction_id IN (${placeholders}) AND sq.discord_webhook_url <> ''`,
+        matchingFactionIds
+      );
+      if (facPins.length) {
+        const origin = getPublicOrigin(null);
+        const evalCache = new Map();
+        for (const pin of facPins) {
+          const evalKey = `${pin.faction_id}:${pin.alert_conflicts ? 1 : 0}:${pin.alert_expansion ? 1 : 0}:${pin.alert_retreat ? 1 : 0}`;
+          let evaluation = evalCache.get(evalKey);
+          if (!evaluation) {
+            evaluation = await evaluateFactionBgsAlerts(pin.faction_id, pin);
+            evalCache.set(evalKey, evaluation);
+          }
+          if (!evaluation) continue;
 
-      const squadron = {
-        id: pin.sq_id,
-        name: pin.sq_name,
-        tag: pin.sq_tag || '',
-        avatar_url: pin.sq_avatar_url || '',
-      };
-      const embed = buildPinnedSystemAlertEmbed(squadron, pin, evaluation, origin);
-      const sent = await sendSquadronDiscord(pin.sq_webhook_url, squadron, embed);
-      if (sent.ok) {
-        await pool.query(
-          `UPDATE squadron_pinned_systems
-              SET last_alert_hash = ?, last_alerted_at = NOW(3)
-            WHERE id = ?`,
-          [evaluation.alertHash, pin.id]
-        );
+          if (evaluation.alerts.length === 0) {
+            if (pin.last_alert_hash) {
+              await pool.query(
+                `UPDATE squadron_pinned_factions SET last_alert_hash = '' WHERE id = ?`,
+                [pin.id]
+              );
+            }
+            continue;
+          }
+          if (evaluation.alertHash === pin.last_alert_hash) continue;
+
+          const squadron = {
+            id: pin.sq_id,
+            name: pin.sq_name,
+            tag: pin.sq_tag || '',
+            avatar_url: pin.sq_avatar_url || '',
+          };
+          const embed = buildPinnedFactionAlertEmbed(squadron, pin, evaluation, origin);
+          const sent = await sendSquadronDiscord(pin.sq_webhook_url, squadron, embed);
+          if (sent.ok) {
+            await pool.query(
+              `UPDATE squadron_pinned_factions
+                  SET last_alert_hash = ?, last_alerted_at = NOW(3)
+                WHERE id = ?`,
+              [evaluation.alertHash, pin.id]
+            );
+          }
+        }
       }
     }
   } catch (err) {
-    console.warn(`[SquadronAlerts] Failed checking pinned system ${systemAddress}:`, err?.message);
+    console.warn(`[SquadronAlerts] Failed checking pinned alerts for ${systemAddress}:`, err?.message);
   }
+}
+
+export async function evaluateFactionBgsAlerts(factionId, opts = {}) {
+  const checkConflicts = opts.alert_conflicts !== undefined ? Boolean(opts.alert_conflicts) : true;
+  const checkExpansion = opts.alert_expansion !== undefined ? Boolean(opts.alert_expansion) : true;
+  const checkRetreat = opts.alert_retreat !== undefined ? Boolean(opts.alert_retreat) : true;
+
+  const [[facRows], [presRows], [conRows]] = await Promise.all([
+    pool.query(
+      `SELECT id, name, allegiance, government, home_system_address, system_count, updated_at
+         FROM factions WHERE id = ? LIMIT 1`,
+      [factionId]
+    ),
+    pool.query(
+      `SELECT fp.system_address, s.name AS system_name, fp.influence, fp.state, fp.active_states
+         FROM faction_presence fp
+         JOIN systems s ON s.system_address = fp.system_address
+        WHERE fp.faction_id = ?
+        ORDER BY fp.influence DESC`,
+      [factionId]
+    ),
+    pool.query(
+      `SELECT c.system_address, s.name AS system_name, c.war_type, c.status,
+              c.faction1_won_days, c.faction2_won_days,
+              f1.name AS faction1_name, f2.name AS faction2_name
+         FROM conflicts c
+         JOIN systems s ON s.system_address = c.system_address
+         JOIN factions f1 ON f1.id = c.faction1_id
+         JOIN factions f2 ON f2.id = c.faction2_id
+        WHERE c.faction1_id = ? OR c.faction2_id = ?`,
+      [factionId, factionId]
+    ),
+  ]);
+
+  if (!facRows.length) return null;
+  const faction = facRows[0];
+  const alerts = [];
+
+  if (checkConflicts) {
+    for (const c of conRows) {
+      const statusLower = String(c.status || '').toLowerCase();
+      if (statusLower === 'ended' || statusLower === 'concluded') continue;
+      const typeLabel = c.war_type || 'Conflict';
+      const statusLabel = c.status ? c.status[0].toUpperCase() + c.status.slice(1) : 'Active';
+      alerts.push({
+        kind: 'conflict',
+        severity: statusLower === 'active' ? 'critical' : 'high',
+        summary: `${c.system_name} — ${typeLabel} (${statusLabel} ${c.faction1_won_days}-${c.faction2_won_days}): ${c.faction1_name} vs ${c.faction2_name}`,
+      });
+    }
+  }
+
+  for (const row of presRows) {
+    const inf = Number(row.influence) || 0;
+    const pct = `${(inf * 100).toFixed(1)}%`;
+
+    if (checkExpansion && (inf >= 0.7 || hasState(row, 'Expansion'))) {
+      const tag = hasState(row, 'Expansion') ? 'Expansion active' : 'Expansion Watch (>=70%)';
+      alerts.push({
+        kind: 'expansion',
+        severity: 'high',
+        summary: `${row.system_name} at ${pct} — ${tag}`,
+      });
+    }
+
+    const isNative =
+      (faction.home_system_address !== null &&
+        faction.home_system_address !== undefined &&
+        String(faction.home_system_address) === String(row.system_address)) ||
+      matchesSystemName(faction.name, row.system_name);
+
+    if (checkRetreat && !isNative && (inf <= 0.05 || hasState(row, 'Retreat'))) {
+      const tag = hasState(row, 'Retreat') ? 'Retreat active' : 'Retreat Risk (<=5%)';
+      alerts.push({
+        kind: 'retreat',
+        severity: 'critical',
+        summary: `${row.system_name} at ${pct} — ${tag}`,
+      });
+    }
+  }
+
+  const alertHash =
+    alerts.length > 0
+      ? crypto
+          .createHash('sha1')
+          .update(
+            alerts
+              .map((a) => `${a.kind}:${a.summary}`)
+              .sort()
+              .join('|')
+          )
+          .digest('hex')
+          .slice(0, 16)
+      : '';
+
+  return {
+    faction,
+    systemCount: presRows.length,
+    topSystems: presRows.slice(0, 8),
+    alerts,
+    alertHash,
+  };
+}
+
+export function buildPinnedFactionAlertEmbed(squadron, pin, evaluation, origin) {
+  const { faction, systemCount, topSystems, alerts } = evaluation;
+  const hasCritical = alerts.some((a) => a.severity === 'critical');
+  const color = alerts.length === 0 ? 0x22c55e : hasCritical ? 0xd9534f : 0xe68a2e;
+
+  const standings = topSystems
+    .map((s) => {
+      const pct = ((Number(s.influence) || 0) * 100).toFixed(1);
+      const stateTag = s.state && s.state !== 'None' ? ` (${s.state})` : '';
+      return `• **${s.system_name}**: ${pct}%${stateTag}`;
+    })
+    .join('\n');
+
+  const fields = [
+    { name: 'Presence', value: `${systemCount} systems`, inline: true },
+  ];
+  if (faction.allegiance) {
+    fields.push({ name: 'Allegiance', value: faction.allegiance, inline: true });
+  }
+  fields.push({
+    name: alerts.length > 0 ? `BGS Alerts (${alerts.length})` : 'BGS Status',
+    value:
+      alerts.length > 0
+        ? alerts.slice(0, 12).map((a) => `• **${a.kind.toUpperCase()}**: ${a.summary}`).join('\n')
+        : 'All clear — no conflict, expansion, or retreat thresholds triggered across watched systems.',
+    inline: false,
+  });
+  if (standings) {
+    fields.push({ name: 'Top Systems', value: standings, inline: false });
+  }
+
+  const embed = {
+    title:
+      alerts.length > 0
+        ? `Faction BGS Alert — ${faction.name}`
+        : `Pinned Faction Report — ${faction.name}`,
+    url: `${origin}/faction/${faction.id}`,
+    color,
+    fields,
+    footer: {
+      text: `${squadron.tag ? `[${squadron.tag}] ` : ''}${squadron.name} · Pinned Faction`,
+    },
+    timestamp: new Date().toISOString(),
+  };
+
+  if (isValidCarrierImageUrl(squadron.avatar_url)) {
+    embed.thumbnail = { url: squadron.avatar_url.trim() };
+  }
+  return embed;
 }

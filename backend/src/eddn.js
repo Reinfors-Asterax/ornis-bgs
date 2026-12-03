@@ -894,7 +894,7 @@ async function processBgsMessage(payload, rawText) {
     }
 
     await conn.commit();
-    void checkSquadronPinnedAlerts(systemAddress);
+    void checkSquadronPinnedAlerts(systemAddress, [...factionIdByName.values()]);
     cacheSet(systemCache, systemAddress, { updatedMs: eventMs, hash: payloadHash }, MAX_SYSTEM_CACHE);
     cacheSet(
       systemNameToAddrCache,

@@ -404,3 +404,29 @@ CREATE TABLE IF NOT EXISTS squadron_pinned_systems (
     FOREIGN KEY (created_by_user_id) REFERENCES users (id)
     ON DELETE SET NULL
 ) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS squadron_pinned_factions (
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  squadron_id INT UNSIGNED NOT NULL,
+  faction_id INT UNSIGNED NOT NULL,
+  faction_name VARCHAR(128) NOT NULL,
+  alert_conflicts TINYINT(1) NOT NULL DEFAULT 1,
+  alert_expansion TINYINT(1) NOT NULL DEFAULT 1,
+  alert_retreat TINYINT(1) NOT NULL DEFAULT 1,
+  last_alert_hash VARCHAR(64) DEFAULT '',
+  last_alerted_at DATETIME(3) DEFAULT NULL,
+  created_by_user_id INT UNSIGNED DEFAULT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_squadron_pin_fac (squadron_id, faction_id),
+  KEY idx_squadron_pin_fac_id (faction_id),
+  CONSTRAINT fk_squadron_pfac_sq
+    FOREIGN KEY (squadron_id) REFERENCES squadrons (id)
+    ON DELETE CASCADE,
+  CONSTRAINT fk_squadron_pfac_fac
+    FOREIGN KEY (faction_id) REFERENCES factions (id)
+    ON DELETE CASCADE,
+  CONSTRAINT fk_squadron_pfac_creator
+    FOREIGN KEY (created_by_user_id) REFERENCES users (id)
+    ON DELETE SET NULL
+) ENGINE=InnoDB;
