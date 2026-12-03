@@ -121,7 +121,8 @@ async function isSchemaUpToDate() {
          (SELECT user_id FROM user_edmc_tokens LIMIT 0) _et,
          (SELECT id FROM carrier_recovery_challenges LIMIT 0) _rc,
          (SELECT id FROM squadrons LIMIT 0) _sq,
-         (SELECT id FROM squadron_bgs_ops LIMIT 0) _sqo
+         (SELECT id FROM squadron_bgs_ops LIMIT 0) _sqo,
+         (SELECT id FROM squadron_pinned_systems LIMIT 0) _sqp
        LIMIT 0`
     );
     return true;

@@ -1,11 +1,14 @@
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Copy,
   Crown,
+  ExternalLink,
   Image,
   KeyRound,
   LogOut,
+  MapPin,
   Plus,
   RefreshCw,
   Send,
@@ -32,7 +35,7 @@ interface SquadronOpsViewProps {
   user: AuthUser;
 }
 
-type SquadronTab = 'ops' | 'roster' | 'ranks' | 'settings';
+type SquadronTab = 'ops' | 'pins' | 'roster' | 'ranks' | 'settings';
 
 const PERMISSION_META: { key: SquadronPermission; label: string; hint: string }[] = [
   {
@@ -123,6 +126,15 @@ export function SquadronOpsView({ user }: SquadronOpsViewProps) {
   const [opNotes, setOpNotes] = useState('');
   const [opNotifyDiscord, setOpNotifyDiscord] = useState(true);
   const [opBusy, setOpBusy] = useState(false);
+
+  // Pinned systems creator
+  const [pinSystem, setPinSystem] = useState('');
+  const [pinFaction, setPinFaction] = useState('');
+  const [pinConflicts, setPinConflicts] = useState(true);
+  const [pinExpansion, setPinExpansion] = useState(true);
+  const [pinRetreat, setPinRetreat] = useState(true);
+  const [pinBusy, setPinBusy] = useState(false);
+  const [dispatchingPinId, setDispatchingPinId] = useState<number | null>(null);
 
   // Ranks editor
   const [editingRankId, setEditingRankId] = useState<number | null>(null);
@@ -563,6 +575,71 @@ export function SquadronOpsView({ user }: SquadronOpsViewProps) {
     }
   }
 
+  async function handlePinSystem(e: FormEvent) {
+    e.preventDefault();
+    setPinBusy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/squadrons/me/pinned-systems', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          system_name: pinSystem,
+          watched_faction: pinFaction,
+          alert_conflicts: pinConflicts,
+          alert_expansion: pinExpansion,
+          alert_retreat: pinRetreat,
+        }),
+      });
+      const json = (await res.json()) as SquadronMeResponse & { error?: string };
+      if (!res.ok) throw new Error(json.error || 'Failed to pin system');
+      setData(json);
+      setPinSystem('');
+      setPinFaction('');
+      setFeedback({ tone: 'ok', text: 'System pinned to BGS watch list.' });
+    } catch (err) {
+      setFeedback({ tone: 'err', text: (err as Error).message });
+    } finally {
+      setPinBusy(false);
+    }
+  }
+
+  async function dispatchPinDiscord(pinId: number) {
+    setDispatchingPinId(pinId);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/squadrons/me/pinned-systems/${pinId}/dispatch`, {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok) throw new Error(json.error || 'Discord dispatch failed');
+      await loadSquadron(false);
+      setFeedback({ tone: 'ok', text: 'Pinned system BGS report sent to Discord.' });
+    } catch (err) {
+      setFeedback({ tone: 'err', text: (err as Error).message });
+    } finally {
+      setDispatchingPinId(null);
+    }
+  }
+
+  async function unpinSystem(pinId: number) {
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/squadrons/me/pinned-systems/${pinId}`, {
+        method: 'DELETE',
+        credentials: 'same-origin',
+      });
+      const json = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(json.error || 'Failed to unpin system');
+      await loadSquadron(false);
+      setFeedback({ tone: 'ok', text: 'System unpinned.' });
+    } catch (err) {
+      setFeedback({ tone: 'err', text: (err as Error).message });
+    }
+  }
+
   if (loading) {
     return (
       <section className="dash-panel">
@@ -689,6 +766,8 @@ export function SquadronOpsView({ user }: SquadronOpsViewProps) {
   const members = data.members ?? [];
   const ranks = data.ranks ?? [];
   const ops = data.ops ?? [];
+  const pinnedSystems = data.pinnedSystems ?? [];
+  const totalPinnedAlerts = pinnedSystems.reduce((sum, p) => sum + p.alerts.length, 0);
   const myMember = members.find((m) => Number(m.user_id) === Number(user.id));
 
   return (
@@ -880,6 +959,15 @@ export function SquadronOpsView({ user }: SquadronOpsViewProps) {
             <span className="dash-telemetry-val mono">{ranks.length}</span>
           </div>
           <div className="dash-telemetry-item">
+            <span className="dash-telemetry-label">Pinned Alerts</span>
+            <span
+              className="dash-telemetry-val mono"
+              style={totalPinnedAlerts > 0 ? { color: 'var(--accent)' } : undefined}
+            >
+              {totalPinnedAlerts} / {pinnedSystems.length} sys
+            </span>
+          </div>
+          <div className="dash-telemetry-item">
             <span className="dash-telemetry-label">BGS Discord Relay</span>
             <span className="dash-telemetry-val">
               {sq.has_webhook ? 'Connected' : 'Not configured'}
@@ -904,8 +992,8 @@ export function SquadronOpsView({ user }: SquadronOpsViewProps) {
       <div
         className="dash-seg-tabs"
         style={{
-          gridTemplateColumns: 'repeat(4, minmax(110px, 1fr))',
-          maxInlineSize: '640px',
+          gridTemplateColumns: 'repeat(5, minmax(96px, 1fr))',
+          maxInlineSize: '760px',
         }}
         role="tablist"
         aria-label="Squadron operations sections"
@@ -919,6 +1007,16 @@ export function SquadronOpsView({ user }: SquadronOpsViewProps) {
         >
           <Target size={13} aria-hidden="true" />
           <span>BGS Orders</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'pins'}
+          className={subTab === 'pins' ? 'dash-seg-tab active' : 'dash-seg-tab'}
+          onClick={() => setSubTab('pins')}
+        >
+          <MapPin size={13} aria-hidden="true" />
+          <span>Pinned ({pinnedSystems.length})</span>
         </button>
         <button
           type="button"
@@ -1162,6 +1260,216 @@ export function SquadronOpsView({ user }: SquadronOpsViewProps) {
                             style={{ color: 'var(--err)' }}
                             onClick={() => void deleteOp(op.id)}
                             aria-label={`Delete ${op.title}`}
+                          >
+                            <Trash2 size={12} aria-hidden="true" />
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      ) : null}
+
+      {/* Tab 1.5: Pinned Systems & BGS Alerts */}
+      {subTab === 'pins' ? (
+        <div className={can('manage_ops') ? 'dash-grid' : ''}>
+          {can('manage_ops') ? (
+            <form className="dash-panel dash-form" onSubmit={(e) => void handlePinSystem(e)}>
+              <h3 style={{ margin: 0, fontSize: '0.96rem' }}>Pin System for BGS Alerts</h3>
+              <p className="muted" style={{ margin: 0, fontSize: '0.8rem', lineHeight: 1.45 }}>
+                Pinned systems monitor live EDDN telemetry for Conflicts, Expansion Watch
+                (&ge;70%), and Retreat Risk (&le;5%). When new alerts trigger and your webhook is
+                connected, Ornis dispatches an embed to Discord automatically.
+              </p>
+              <label className="dash-field">
+                <span>Star System</span>
+                <input
+                  type="text"
+                  className="api-param-input"
+                  placeholder="e.g. Lave"
+                  maxLength={128}
+                  required
+                  value={pinSystem}
+                  onChange={(e) => setPinSystem(e.target.value)}
+                />
+              </label>
+              <label className="dash-field">
+                <span>Watched Faction (optional)</span>
+                <input
+                  type="text"
+                  className="api-param-input"
+                  placeholder="Leave blank to watch all factions in system"
+                  maxLength={128}
+                  value={pinFaction}
+                  onChange={(e) => setPinFaction(e.target.value)}
+                />
+              </label>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <span className="muted" style={{ fontSize: '0.78rem' }}>
+                  Alert Triggers:
+                </span>
+                <label
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem' }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={pinConflicts}
+                    onChange={(e) => setPinConflicts(e.target.checked)}
+                  />
+                  <span>Conflicts (Wars, Civil Wars, Elections)</span>
+                </label>
+                <label
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem' }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={pinExpansion}
+                    onChange={(e) => setPinExpansion(e.target.checked)}
+                  />
+                  <span>Expansion Watch (&ge;70% influence or Expansion state)</span>
+                </label>
+                <label
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem' }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={pinRetreat}
+                    onChange={(e) => setPinRetreat(e.target.checked)}
+                  />
+                  <span>Retreat Risk (&le;5% non-native or Retreat state)</span>
+                </label>
+              </div>
+              <button type="submit" className="btn btn-primary btn-sm" disabled={pinBusy}>
+                <MapPin size={14} aria-hidden="true" />
+                <span>{pinBusy ? 'Pinning...' : 'Pin System'}</span>
+              </button>
+            </form>
+          ) : null}
+
+          <section className="dash-panel" style={{ gap: '10px' }}>
+            <h3 style={{ margin: 0, fontSize: '0.96rem' }}>Pinned BGS Watchlist</h3>
+            {pinnedSystems.length === 0 ? (
+              <p className="muted" style={{ margin: 0, fontSize: '0.84rem' }}>
+                No systems pinned yet. Pin your squadron&apos;s home or contested systems to watch
+                live BGS alerts.
+              </p>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {pinnedSystems.map((pin) => (
+                  <div key={pin.id} className="dash-promo-box" style={{ gap: '8px' }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '8px',
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <a
+                          href={`/system/${pin.system_address}`}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            fontWeight: 700,
+                            fontSize: '0.92rem',
+                            textDecoration: 'none',
+                            color: 'var(--text)',
+                          }}
+                        >
+                          <span>{pin.system_name}</span>
+                          <ExternalLink size={12} className="muted" aria-hidden="true" />
+                        </a>
+                        {pin.watched_faction ? (
+                          <span className="sub-state-tag">{pin.watched_faction}</span>
+                        ) : (
+                          <span className="muted" style={{ fontSize: '0.75rem' }}>
+                            All factions
+                          </span>
+                        )}
+                      </div>
+                      <span className="muted mono" style={{ fontSize: '0.74rem' }}>
+                        {pin.system_updated_at
+                          ? `EDDN ${formatRelativeTime(pin.system_updated_at)}`
+                          : ''}
+                      </span>
+                    </div>
+
+                    {pin.alerts.length === 0 ? (
+                      <div
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          fontSize: '0.8rem',
+                          color: 'var(--ok)',
+                        }}
+                      >
+                        <Check size={13} aria-hidden="true" />
+                        <span>All clear — no active BGS alerts</span>
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        {pin.alerts.map((a, idx) => (
+                          <div
+                            key={`${pin.id}-${idx}`}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              fontSize: '0.8rem',
+                              color: a.severity === 'critical' ? 'var(--err)' : 'var(--accent)',
+                            }}
+                          >
+                            <AlertTriangle size={13} aria-hidden="true" />
+                            <span>{a.summary}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '8px',
+                        flexWrap: 'wrap',
+                        paddingBlockStart: '2px',
+                      }}
+                    >
+                      <span className="muted" style={{ fontSize: '0.74rem' }}>
+                        {pin.last_alerted_at
+                          ? `Last Discord alert ${formatRelativeTime(pin.last_alerted_at)}`
+                          : 'No Discord alert sent yet'}
+                      </span>
+                      <div style={{ display: 'inline-flex', gap: '6px' }}>
+                        {(can('manage_ops') || can('manage_webhook')) && sq.has_webhook ? (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={dispatchingPinId === pin.id}
+                            onClick={() => void dispatchPinDiscord(pin.id)}
+                          >
+                            <Send size={12} aria-hidden="true" />
+                            <span>
+                              {dispatchingPinId === pin.id ? 'Sending...' : 'Send to Discord'}
+                            </span>
+                          </button>
+                        ) : null}
+                        {can('manage_ops') ? (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            style={{ color: 'var(--err)' }}
+                            onClick={() => void unpinSystem(pin.id)}
+                            aria-label={`Unpin ${pin.system_name}`}
                           >
                             <Trash2 size={12} aria-hidden="true" />
                           </button>

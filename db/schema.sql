@@ -377,3 +377,30 @@ CREATE TABLE IF NOT EXISTS squadron_bgs_ops (
     FOREIGN KEY (created_by_user_id) REFERENCES users (id)
     ON DELETE SET NULL
 ) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS squadron_pinned_systems (
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  squadron_id INT UNSIGNED NOT NULL,
+  system_address BIGINT UNSIGNED NOT NULL,
+  system_name VARCHAR(128) NOT NULL,
+  watched_faction VARCHAR(128) DEFAULT '',
+  alert_conflicts TINYINT(1) NOT NULL DEFAULT 1,
+  alert_expansion TINYINT(1) NOT NULL DEFAULT 1,
+  alert_retreat TINYINT(1) NOT NULL DEFAULT 1,
+  last_alert_hash VARCHAR(64) DEFAULT '',
+  last_alerted_at DATETIME(3) DEFAULT NULL,
+  created_by_user_id INT UNSIGNED DEFAULT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_squadron_pin_sys (squadron_id, system_address),
+  KEY idx_squadron_pin_addr (system_address),
+  CONSTRAINT fk_squadron_pins_sq
+    FOREIGN KEY (squadron_id) REFERENCES squadrons (id)
+    ON DELETE CASCADE,
+  CONSTRAINT fk_squadron_pins_sys
+    FOREIGN KEY (system_address) REFERENCES systems (system_address)
+    ON DELETE CASCADE,
+  CONSTRAINT fk_squadron_pins_creator
+    FOREIGN KEY (created_by_user_id) REFERENCES users (id)
+    ON DELETE SET NULL
+) ENGINE=InnoDB;

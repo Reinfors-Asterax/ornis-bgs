@@ -7,6 +7,12 @@ import {
   isValidCarrierImageUrl,
   isValidDiscordWebhookUrl,
 } from '../carrier-discord.js';
+import {
+  buildPinnedSystemAlertEmbed,
+  evaluateSystemBgsAlerts,
+  invalidatePinnedSystemsCache,
+  sendSquadronDiscord,
+} from '../squadron-alerts.js';
 
 const router = Router();
 
@@ -99,37 +105,6 @@ async function loadUserSquadronContext(userId) {
   };
 }
 
-async function sendSquadronDiscord(webhookUrl, squadron, embed) {
-  if (!isValidDiscordWebhookUrl(webhookUrl)) {
-    return { ok: false, error: 'Invalid Discord webhook URL.' };
-  }
-  try {
-    const payload = {
-      username: squadron.tag ? `[${squadron.tag}] ${squadron.name}` : squadron.name,
-      embeds: [embed],
-    };
-    if (isValidCarrierImageUrl(squadron.avatar_url)) {
-      payload.avatar_url = squadron.avatar_url.trim();
-    }
-    const resp = await fetch(webhookUrl.trim(), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!resp.ok) {
-      const text = await resp.text().catch(() => '');
-      return {
-        ok: false,
-        error: `Discord returned HTTP ${resp.status}${text ? `: ${text.slice(0, 120)}` : ''}`,
-      };
-    }
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: err?.message || 'Failed to reach Discord webhook' };
-  }
-}
-
 function buildBgsOpEmbed(op, squadron, commander, origin) {
   const priorityColors = {
     critical: 0xd9534f,
@@ -166,7 +141,7 @@ function buildBgsOpEmbed(op, squadron, commander, origin) {
 
 async function fetchSquadronSnapshot(ctx) {
   const sqId = ctx.squadron.id;
-  const [[rankRows], [memberRows], [opRows]] = await Promise.all([
+  const [[rankRows], [memberRows], [opRows], [pinRows]] = await Promise.all([
     pool.query(
       `SELECT id, name, priority, permissions, created_at
          FROM squadron_ranks
@@ -195,7 +170,34 @@ async function fetchSquadronSnapshot(ctx) {
         LIMIT 100`,
       [sqId]
     ),
+    pool.query(
+      `SELECT p.*, s.updated_at AS system_updated_at
+         FROM squadron_pinned_systems p
+         JOIN systems s ON s.system_address = p.system_address
+        WHERE p.squadron_id = ?
+        ORDER BY p.system_name ASC
+        LIMIT 50`,
+      [sqId]
+    ),
   ]);
+
+  const pinnedSystems = await Promise.all(
+    pinRows.map(async (pin) => {
+      const evaluation = await evaluateSystemBgsAlerts(pin.system_address, pin.watched_faction, pin);
+      return {
+        id: pin.id,
+        system_address: String(pin.system_address),
+        system_name: pin.system_name,
+        watched_faction: pin.watched_faction || '',
+        alert_conflicts: Boolean(pin.alert_conflicts),
+        alert_expansion: Boolean(pin.alert_expansion),
+        alert_retreat: Boolean(pin.alert_retreat),
+        last_alerted_at: pin.last_alerted_at ?? null,
+        system_updated_at: pin.system_updated_at ?? null,
+        alerts: evaluation ? evaluation.alerts : [],
+      };
+    })
+  );
 
   const canManageWebhook = hasPerm(ctx, 'manage_webhook');
   const squadronOut = {
@@ -242,6 +244,7 @@ async function fetchSquadronSnapshot(ctx) {
       created_at: o.created_at,
       updated_at: o.updated_at,
     })),
+    pinnedSystems,
     myPermissions: ctx.permissions,
     isLeader: ctx.isLeader,
   };
@@ -898,6 +901,131 @@ router.post('/api/squadrons/me/discord/test', requireAuth, async (req, res) => {
     };
     const result = await sendSquadronDiscord(url, ctx.squadron, embed);
     if (!result.ok) return res.status(502).json({ error: result.error });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/api/squadrons/me/pinned-systems', requireAuth, async (req, res) => {
+  try {
+    const ctx = await loadUserSquadronContext(req.user.id);
+    if (!ctx) return res.status(404).json({ error: 'You are not in a squadron.' });
+    if (!hasPerm(ctx, 'manage_ops')) {
+      return res.status(403).json({ error: 'Missing permission to pin BGS systems.' });
+    }
+
+    const rawSystem = String(req.body?.system_name || '').trim();
+    if (!rawSystem) {
+      return res.status(400).json({ error: 'Enter a star system name to pin.' });
+    }
+
+    const [sysRows] = await pool.query(
+      `SELECT system_address, name FROM systems WHERE name = ? LIMIT 1`,
+      [rawSystem]
+    );
+    if (!sysRows.length) {
+      return res.status(404).json({
+        error: `System "${rawSystem}" was not found in BGS telemetry yet.`,
+      });
+    }
+
+    const sys = sysRows[0];
+    const watchedFaction = String(req.body?.watched_faction || '').trim().slice(0, 128);
+    const alertConflicts = req.body?.alert_conflicts !== false ? 1 : 0;
+    const alertExpansion = req.body?.alert_expansion !== false ? 1 : 0;
+    const alertRetreat = req.body?.alert_retreat !== false ? 1 : 0;
+
+    await pool.query(
+      `INSERT INTO squadron_pinned_systems
+         (squadron_id, system_address, system_name, watched_faction, alert_conflicts, alert_expansion, alert_retreat, created_by_user_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         system_name = VALUES(system_name),
+         watched_faction = VALUES(watched_faction),
+         alert_conflicts = VALUES(alert_conflicts),
+         alert_expansion = VALUES(alert_expansion),
+         alert_retreat = VALUES(alert_retreat),
+         last_alert_hash = ''`,
+      [
+        ctx.squadron.id,
+        sys.system_address,
+        sys.name,
+        watchedFaction,
+        alertConflicts,
+        alertExpansion,
+        alertRetreat,
+        req.user.id,
+      ]
+    );
+
+    invalidatePinnedSystemsCache();
+    const snapshot = await fetchSquadronSnapshot(ctx);
+    res.status(201).json(snapshot);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/api/squadrons/me/pinned-systems/:pinId/dispatch', requireAuth, async (req, res) => {
+  try {
+    const ctx = await loadUserSquadronContext(req.user.id);
+    if (!ctx) return res.status(404).json({ error: 'You are not in a squadron.' });
+    if (!hasPerm(ctx, 'manage_ops') && !hasPerm(ctx, 'manage_webhook')) {
+      return res.status(403).json({ error: 'Missing permission to dispatch pinned system alerts.' });
+    }
+    if (!ctx.squadron.discord_webhook_url) {
+      return res.status(400).json({ error: 'No squadron Discord webhook is configured.' });
+    }
+
+    const pinId = Number(req.params.pinId);
+    const [pinRows] = await pool.query(
+      `SELECT * FROM squadron_pinned_systems WHERE id = ? AND squadron_id = ? LIMIT 1`,
+      [pinId, ctx.squadron.id]
+    );
+    if (!pinRows.length) return res.status(404).json({ error: 'Pinned system not found.' });
+
+    const pin = pinRows[0];
+    const evaluation = await evaluateSystemBgsAlerts(pin.system_address, pin.watched_faction, pin);
+    if (!evaluation) return res.status(404).json({ error: 'System data not found.' });
+
+    const origin = getPublicOrigin(req);
+    const embed = buildPinnedSystemAlertEmbed(ctx.squadron, pin, evaluation, origin);
+    const result = await sendSquadronDiscord(
+      ctx.squadron.discord_webhook_url,
+      ctx.squadron,
+      embed
+    );
+    if (!result.ok) return res.status(502).json({ error: result.error });
+
+    await pool.query(
+      `UPDATE squadron_pinned_systems
+          SET last_alert_hash = ?, last_alerted_at = NOW(3)
+        WHERE id = ?`,
+      [evaluation.alertHash, pin.id]
+    );
+
+    res.json({ ok: true, alertCount: evaluation.alerts.length });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/api/squadrons/me/pinned-systems/:pinId', requireAuth, async (req, res) => {
+  try {
+    const ctx = await loadUserSquadronContext(req.user.id);
+    if (!ctx) return res.status(404).json({ error: 'You are not in a squadron.' });
+    if (!hasPerm(ctx, 'manage_ops')) {
+      return res.status(403).json({ error: 'Missing permission to unpin systems.' });
+    }
+
+    const pinId = Number(req.params.pinId);
+    const [del] = await pool.query(
+      `DELETE FROM squadron_pinned_systems WHERE id = ? AND squadron_id = ?`,
+      [pinId, ctx.squadron.id]
+    );
+    if (!del.affectedRows) return res.status(404).json({ error: 'Pinned system not found.' });
+    invalidatePinnedSystemsCache();
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });

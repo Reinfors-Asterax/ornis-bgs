@@ -461,11 +461,31 @@ export interface SquadronInfo {
   updated_at: string;
 }
 
+export interface SquadronBgsAlert {
+  kind: 'conflict' | 'expansion' | 'retreat';
+  severity: 'critical' | 'high';
+  summary: string;
+}
+
+export interface SquadronPinnedSystem {
+  id: number;
+  system_address: string;
+  system_name: string;
+  watched_faction: string;
+  alert_conflicts: boolean;
+  alert_expansion: boolean;
+  alert_retreat: boolean;
+  last_alerted_at: string | null;
+  system_updated_at: string | null;
+  alerts: SquadronBgsAlert[];
+}
+
 export interface SquadronMeResponse {
   squadron: SquadronInfo | null;
   ranks?: SquadronRank[];
   members?: SquadronMember[];
   ops?: SquadronBgsOp[];
+  pinnedSystems?: SquadronPinnedSystem[];
   myPermissions?: SquadronPermission[];
   isLeader?: boolean;
 }

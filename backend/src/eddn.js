@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import * as zmq from 'zeromq';
 import { pool } from './db.js';
 import { confirmCarrierArrivalFromEddn } from './carrier-discord.js';
+import { checkSquadronPinnedAlerts } from './squadron-alerts.js';
 import { hasRetreatState, matchesSystemName } from './native-faction.js';
 
 const inflateAsync = promisify(zlib.inflate);
@@ -893,6 +894,7 @@ async function processBgsMessage(payload, rawText) {
     }
 
     await conn.commit();
+    void checkSquadronPinnedAlerts(systemAddress);
     cacheSet(systemCache, systemAddress, { updatedMs: eventMs, hash: payloadHash }, MAX_SYSTEM_CACHE);
     cacheSet(
       systemNameToAddrCache,
