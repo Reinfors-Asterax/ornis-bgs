@@ -748,7 +748,6 @@ export function FactionInspector({
                     <th>Take Missions From (Hub)</th>
                     <th>→ Hunt In (Target)</th>
                     <th>Stack</th>
-                    <th>Mission Chance</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -804,48 +803,6 @@ export function FactionInspector({
                             <span className="state-pill state-ok mono" style={{ whiteSpace: 'nowrap' }}>
                               {hub.faction_count} factions
                             </span>
-                          );
-                        })()}
-                      </td>
-                      <td>
-                        {(() => {
-                          const n = hub.anarchy_targets_10ly ?? 1;
-                          return n === 1 ? (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                              <span
-                                className="state-pill state-ok"
-                                style={{ whiteSpace: 'nowrap', alignSelf: 'flex-start' }}
-                              >
-                                High
-                              </span>
-                              <span className="muted" style={{ fontSize: '0.73rem' }}>
-                                All pirate missions target here
-                              </span>
-                            </div>
-                          ) : n === 2 ? (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                              <span
-                                className="state-pill state-warn"
-                                style={{ whiteSpace: 'nowrap', alignSelf: 'flex-start' }}
-                              >
-                                Medium
-                              </span>
-                              <span className="muted" style={{ fontSize: '0.73rem' }}>
-                                Missions split with 1 other system
-                              </span>
-                            </div>
-                          ) : (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                              <span
-                                className="state-pill state-neutral"
-                                style={{ whiteSpace: 'nowrap', alignSelf: 'flex-start' }}
-                              >
-                                Low
-                              </span>
-                              <span className="muted" style={{ fontSize: '0.73rem' }}>
-                                Missions split with {n - 1} other systems
-                              </span>
-                            </div>
                           );
                         })()}
                       </td>

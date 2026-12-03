@@ -1230,16 +1230,6 @@ export function ExplorerPage({
                       {activeMassacreGroup.totalFactions}
                     </span>
                   </div>
-                  <div>
-                    <span className="banner-stat-label">Mission Chance</span>
-                    <span className="banner-stat-val">
-                      {activeMassacreGroup.bestPurity === 1
-                        ? 'High (all pirate missions target here)'
-                        : activeMassacreGroup.bestPurity === 2
-                          ? 'Medium (missions split with 1 other system)'
-                          : `Low (missions split with ${activeMassacreGroup.bestPurity - 1} other systems)`}
-                    </span>
-                  </div>
                 </div>
               </div>
 
@@ -1274,7 +1264,6 @@ export function ExplorerPage({
                         <th>Source System (Take Missions Here)</th>
                         <th>Distance to {activeMassacreGroup.target.name}</th>
                         <th>Mission Factions</th>
-                        <th>Mission Chance</th>
                         <th>Security</th>
                       </tr>
                     </thead>
@@ -1321,48 +1310,6 @@ export function ExplorerPage({
                                 <span className="state-pill state-ok mono" style={{ whiteSpace: 'nowrap' }}>
                                   {hub.faction_count} factions
                                 </span>
-                              );
-                            })()}
-                          </td>
-                          <td>
-                            {(() => {
-                              const n = hub.anarchy_targets_10ly ?? 1;
-                              return n === 1 ? (
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                                  <span
-                                    className="state-pill state-ok"
-                                    style={{ whiteSpace: 'nowrap', alignSelf: 'flex-start' }}
-                                  >
-                                    High
-                                  </span>
-                                  <span className="muted" style={{ fontSize: '0.73rem' }}>
-                                    All pirate missions target here
-                                  </span>
-                                </div>
-                              ) : n === 2 ? (
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                                  <span
-                                    className="state-pill state-warn"
-                                    style={{ whiteSpace: 'nowrap', alignSelf: 'flex-start' }}
-                                  >
-                                    Medium
-                                  </span>
-                                  <span className="muted" style={{ fontSize: '0.73rem' }}>
-                                    Missions split with 1 other system
-                                  </span>
-                                </div>
-                              ) : (
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                                  <span
-                                    className="state-pill state-neutral"
-                                    style={{ whiteSpace: 'nowrap', alignSelf: 'flex-start' }}
-                                  >
-                                    Low
-                                  </span>
-                                  <span className="muted" style={{ fontSize: '0.73rem' }}>
-                                    Missions split with {n - 1} other systems
-                                  </span>
-                                </div>
                               );
                             })()}
                           </td>
@@ -1426,19 +1373,6 @@ export function ExplorerPage({
                           {group.hubs.length} source {group.hubs.length === 1 ? 'hub' : 'hubs'} ·{' '}
                           {group.totalFactions} factions
                         </span>
-                        {group.bestPurity === 1 ? (
-                          <span className="state-pill state-ok" style={{ whiteSpace: 'nowrap' }}>
-                            High Chance
-                          </span>
-                        ) : group.bestPurity === 2 ? (
-                          <span className="state-pill state-warn" style={{ whiteSpace: 'nowrap' }}>
-                            Medium Chance
-                          </span>
-                        ) : (
-                          <span className="state-pill state-neutral" style={{ whiteSpace: 'nowrap' }}>
-                            Low Chance
-                          </span>
-                        )}
                       </div>
                     </button>
                   ))}
