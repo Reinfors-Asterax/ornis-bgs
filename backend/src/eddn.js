@@ -475,10 +475,13 @@ async function processCommodityMessage(payload, rawText) {
   const eventMs = eventTime.getTime();
   if (Number.isNaN(eventMs)) return;
 
+  const carrier = isCarrierStation(msg.stationName, msg.stationType);
+  const minQty = carrier ? 1 : Math.max(1, Number(process.env.MIN_MARKET_QTY ?? 10) || 10);
+
   const activeItems = msg.commodities.filter((c) => {
     if (!c?.name) return false;
-    const canBuy = Number(c.buyPrice ?? 0) > 0 && Number(c.stock ?? 0) > 0;
-    const canSell = Number(c.sellPrice ?? 0) > 0 && Number(c.demand ?? 0) > 0;
+    const canBuy = Number(c.buyPrice ?? 0) > 0 && Number(c.stock ?? 0) >= minQty;
+    const canSell = Number(c.sellPrice ?? 0) > 0 && Number(c.demand ?? 0) >= minQty;
     return canBuy || canSell;
   });
 
@@ -510,7 +513,6 @@ async function processCommodityMessage(payload, rawText) {
 
     await conn.beginTransaction();
 
-    const carrier = isCarrierStation(msg.stationName, msg.stationType);
     await conn.execute(
       `INSERT INTO stations (
          market_id, system_address, name, station_type, is_carrier, max_pad_size, updated_at
@@ -550,14 +552,15 @@ async function processCommodityMessage(payload, rawText) {
         const cid = idBySymbol.get(sym);
         if (!cid) continue;
         presentIds.push(cid);
+        const clampMed = (v) => Math.min(16777215, Math.max(0, Math.round(Number(v ?? 0) || 0)));
         ph.push('(?, ?, ?, ?, ?, ?, ?)');
         vals.push(
           marketId,
           cid,
-          Math.max(0, Math.round(Number(c.buyPrice ?? 0))),
-          Math.max(0, Math.round(Number(c.sellPrice ?? 0))),
-          Math.max(0, Math.round(Number(c.stock ?? 0))),
-          Math.max(0, Math.round(Number(c.demand ?? 0))),
+          clampMed(c.buyPrice),
+          clampMed(c.sellPrice),
+          clampMed(c.stock),
+          clampMed(c.demand),
           eventTime
         );
       }

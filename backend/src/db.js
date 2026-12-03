@@ -168,9 +168,7 @@ export async function initDatabase() {
   await Promise.all([
     ensureIndex('factions', 'idx_factions_sys_count', 'system_count'),
     ensureIndex('systems', 'idx_systems_coords', 'x, y, z'),
-    ensureIndex('systems', 'idx_systems_allegiance_updated', 'allegiance, updated_at'),
     ensureIndex('faction_presence', 'idx_presence_state_sys', 'state, system_address'),
-    ensureIndex('conflicts', 'idx_conflicts_updated', 'updated_at'),
     ensureIndex('conflicts', 'idx_conflicts_type_updated', 'war_type, updated_at'),
     ensureIndex('conflicts', 'idx_conflicts_f1', 'faction1_id'),
     ensureIndex('conflicts', 'idx_conflicts_f2', 'faction2_id'),
@@ -195,7 +193,7 @@ export async function initDatabase() {
 
 export function startHistoryRetentionJob() {
   const days = Math.max(7, Number(process.env.HISTORY_RETENTION_DAYS ?? 30) || 30);
-  const marketDays = Math.max(1, Number(process.env.MARKET_RETENTION_DAYS ?? 3) || 3);
+  const marketDays = Math.max(1, Number(process.env.MARKET_RETENTION_DAYS ?? 2) || 2);
   const carrierDays = Math.max(2, Number(process.env.CARRIER_RETENTION_DAYS ?? 7) || 7);
   const batchSize = 2000;
   const maxBatches = 150;
@@ -258,8 +256,30 @@ export function startHistoryRetentionJob() {
     }
   }
 
+  async function optimizeTables() {
+    const tables = [
+      'station_markets',
+      'faction_presence',
+      'faction_history',
+      'systems',
+      'factions',
+      'stations',
+      'conflicts',
+    ];
+    for (const tbl of tables) {
+      try {
+        await pool.query(`OPTIMIZE TABLE ${tbl}`);
+      } catch (err) {
+        console.error(`[DB] Weekly OPTIMIZE TABLE ${tbl} error:`, err.message);
+      }
+    }
+    console.log('[DB] Weekly OPTIMIZE TABLE complete');
+  }
+
   void prune();
   const timer = setInterval(() => void prune(), 12 * 60 * 60 * 1000);
   timer.unref();
+  const weeklyTimer = setInterval(() => void optimizeTables(), 7 * 24 * 60 * 60 * 1000);
+  weeklyTimer.unref();
   return timer;
 }

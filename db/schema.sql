@@ -32,7 +32,6 @@ CREATE TABLE IF NOT EXISTS systems (
   KEY idx_systems_name (name),
   KEY idx_systems_updated_at (updated_at),
   KEY idx_systems_coords (x, y, z),
-  KEY idx_systems_allegiance_updated (allegiance, updated_at),
   CONSTRAINT fk_systems_controlling_faction
     FOREIGN KEY (controlling_faction_id) REFERENCES factions (id)
     ON DELETE SET NULL
@@ -67,7 +66,7 @@ CREATE TABLE IF NOT EXISTS faction_history (
   influence DECIMAL(7,6) NOT NULL,
   state VARCHAR(32) NOT NULL DEFAULT 'None',
   happiness VARCHAR(32) DEFAULT NULL,
-  recorded_at DATETIME(3) NOT NULL,
+  recorded_at TIMESTAMP NOT NULL,
   PRIMARY KEY (id),
   KEY idx_history_sys_fac_time (system_address, faction_id, recorded_at),
   KEY idx_history_recorded_at (recorded_at)
@@ -86,7 +85,6 @@ CREATE TABLE IF NOT EXISTS conflicts (
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (system_address, faction1_id, faction2_id),
   KEY idx_conflicts_status (status),
-  KEY idx_conflicts_updated (updated_at),
   KEY idx_conflicts_type_updated (war_type, updated_at),
   KEY idx_conflicts_f1 (faction1_id),
   KEY idx_conflicts_f2 (faction2_id),
@@ -137,11 +135,11 @@ CREATE TABLE IF NOT EXISTS commodities (
 CREATE TABLE IF NOT EXISTS station_markets (
   market_id BIGINT UNSIGNED NOT NULL,
   commodity_id SMALLINT UNSIGNED NOT NULL,
-  buy_price INT UNSIGNED NOT NULL DEFAULT 0,
-  sell_price INT UNSIGNED NOT NULL DEFAULT 0,
-  stock INT UNSIGNED NOT NULL DEFAULT 0,
-  demand INT UNSIGNED NOT NULL DEFAULT 0,
-  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  buy_price MEDIUMINT UNSIGNED NOT NULL DEFAULT 0,
+  sell_price MEDIUMINT UNSIGNED NOT NULL DEFAULT 0,
+  stock MEDIUMINT UNSIGNED NOT NULL DEFAULT 0,
+  demand MEDIUMINT UNSIGNED NOT NULL DEFAULT 0,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (market_id, commodity_id),
   KEY idx_markets_buy (commodity_id, buy_price, stock),
   KEY idx_markets_sell (commodity_id, sell_price, demand),
