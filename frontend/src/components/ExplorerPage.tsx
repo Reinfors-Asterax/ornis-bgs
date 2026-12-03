@@ -509,7 +509,6 @@ export function ExplorerPage({
             radius: radiusLy || '50',
             limit: '40',
           });
-          setSelectedMassacreTargetAddr(null);
           const res = await fetch(`/api/systems/massacre?${params.toString()}`, {
             signal: controller.signal,
           });
@@ -831,7 +830,10 @@ export function ExplorerPage({
               role="tab"
               className="seg-btn"
               aria-selected={mode === 'systems'}
-              onClick={() => setMode('systems')}
+              onClick={() => {
+                setMode('systems');
+                setSelectedMassacreTargetAddr(null);
+              }}
             >
               Systems
             </button>
@@ -840,7 +842,10 @@ export function ExplorerPage({
               role="tab"
               className="seg-btn"
               aria-selected={mode === 'factions'}
-              onClick={() => setMode('factions')}
+              onClick={() => {
+                setMode('factions');
+                setSelectedMassacreTargetAddr(null);
+              }}
             >
               Factions
             </button>
@@ -851,6 +856,7 @@ export function ExplorerPage({
               aria-selected={mode === 'conflicts'}
               onClick={() => {
                 setMode('conflicts');
+                setSelectedMassacreTargetAddr(null);
                 setNavTrail([]);
                 onClearSelection();
               }}
@@ -891,6 +897,7 @@ export function ExplorerPage({
               onFocus={() => setResultsOpen(true)}
               onChange={(e) => {
                 setQuery(e.target.value);
+                if (mode === 'massacre') setSelectedMassacreTargetAddr(null);
                 setResultsOpen(true);
               }}
             />
@@ -1145,8 +1152,20 @@ export function ExplorerPage({
             key={selectedSystem.system.system_address}
             detail={selectedSystem}
             latestTick={stats?.latestTick}
-            backLabel={navTrail.length > 0 ? navTrail[navTrail.length - 1].name : null}
-            onBack={handleBack}
+            backLabel={
+              navTrail.length > 0
+                ? navTrail[navTrail.length - 1].name
+                : mode === 'massacre' && activeMassacreGroup
+                  ? `${activeMassacreGroup.target.name} Massacre Stack`
+                  : null
+            }
+            onBack={
+              navTrail.length > 0
+                ? handleBack
+                : mode === 'massacre' && activeMassacreGroup
+                  ? onClearSelection
+                  : undefined
+            }
             isWatched={isSystemWatched(selectedSystem.system.system_address)}
             onToggleWatch={onToggleWatchSystem}
             onSelectSystem={(addr) => navigateToSystem(addr, true)}
@@ -1156,8 +1175,20 @@ export function ExplorerPage({
           <FactionInspector
             key={selectedFaction.faction.id}
             detail={selectedFaction}
-            backLabel={navTrail.length > 0 ? navTrail[navTrail.length - 1].name : null}
-            onBack={handleBack}
+            backLabel={
+              navTrail.length > 0
+                ? navTrail[navTrail.length - 1].name
+                : mode === 'massacre' && activeMassacreGroup
+                  ? `${activeMassacreGroup.target.name} Massacre Stack`
+                  : null
+            }
+            onBack={
+              navTrail.length > 0
+                ? handleBack
+                : mode === 'massacre' && activeMassacreGroup
+                  ? onClearSelection
+                  : undefined
+            }
             isWatched={isFactionWatched(selectedFaction.faction.id)}
             onToggleWatch={onToggleWatchFaction}
             onSelectSystem={(addr) => navigateToSystem(addr, true)}
