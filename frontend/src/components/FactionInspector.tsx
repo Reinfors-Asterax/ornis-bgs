@@ -12,7 +12,7 @@ import {
   Radar,
   Swords,
 } from 'lucide-react';
-import type { ExpansionTarget, FactionDetail, HistoryPoint } from '../types';
+import type { ExpansionTarget, FactionDetail, HistoryPoint, MassacreHub } from '../types';
 import {
   formatCompactNumber,
   formatDelta,
@@ -27,7 +27,7 @@ import {
 } from '../lib/format';
 import { InfluenceChart } from './InfluenceChart';
 
-type FactionTab = 'overview' | 'systems' | 'conflicts';
+type FactionTab = 'overview' | 'systems' | 'conflicts' | 'massacre';
 type SystemSortKey = 'influence' | 'delta' | 'name' | 'updated';
 
 interface FactionInspectorProps {
@@ -62,13 +62,46 @@ export function FactionInspector({
   const [expOpen, setExpOpen] = useState(false);
   const [expTargets, setExpTargets] = useState<ExpansionTarget[]>([]);
   const [expLoading, setExpLoading] = useState(false);
+  const [massacreRows, setMassacreRows] = useState<MassacreHub[]>([]);
+  const [massacreLoading, setMassacreLoading] = useState(false);
+  const [massacreLoaded, setMassacreLoaded] = useState(false);
 
   const factionId = detail.faction.id;
+  const isAnarchy = detail.faction.government === 'Anarchy';
+  const primarySystemName = detail.faction.home_system_name || detail.systems[0]?.system_name || '';
 
   useEffect(() => {
     setExpOpen(false);
     setExpTargets([]);
+    setMassacreRows([]);
+    setMassacreLoaded(false);
   }, [factionId]);
+
+  useEffect(() => {
+    if (tab !== 'massacre' || !isAnarchy || !primarySystemName || massacreLoaded) return;
+    let active = true;
+    setMassacreLoading(true);
+    fetch(`/api/systems/massacre?near=${encodeURIComponent(primarySystemName)}&radius=15&limit=25`)
+      .then((res) => (res.ok ? (res.json() as Promise<{ data?: MassacreHub[] }>) : { data: [] }))
+      .then((json) => {
+        if (!active) return;
+        const presentAddrs = new Set(detail.systems.map((s) => s.system_address));
+        const filtered = (json.data ?? []).filter(
+          (h) =>
+            presentAddrs.has(h.target_system.system_address) ||
+            h.target_system.name === primarySystemName
+        );
+        setMassacreRows(filtered);
+        setMassacreLoaded(true);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setMassacreLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [tab, isAnarchy, primarySystemName, massacreLoaded, detail.systems]);
 
   async function toggleExpansionPredictor() {
     const next = !expOpen;
@@ -339,6 +372,18 @@ export function FactionInspector({
           <span>Conflicts</span>
           <span className="tab-count">{detail.conflicts.length}</span>
         </button>
+        {isAnarchy ? (
+          <button
+            type="button"
+            role="tab"
+            className="underline-tab"
+            aria-selected={tab === 'massacre'}
+            onClick={() => setTab('massacre')}
+          >
+            <Radar size={15} strokeWidth={1.75} aria-hidden="true" />
+            <span>Massacre Stacking</span>
+          </button>
+        ) : null}
       </div>
 
       {tab === 'overview' ? (
@@ -664,6 +709,103 @@ export function FactionInspector({
               </tbody>
             </table>
           </div>
+        </div>
+      ) : null}
+
+      {tab === 'massacre' ? (
+        <div className="inspector-card" style={{ padding: 0, overflow: 'hidden' }}>
+          <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--border)' }}>
+            <strong style={{ fontSize: '0.94rem' }}>
+              Massacre Mission Sources Targeting {detail.faction.name}
+            </strong>
+            <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.82rem' }}>
+              Take pirate massacre missions from different factions at any{' '}
+              <strong>From (Hub)</strong> system below → travel to{' '}
+              <strong>{primarySystemName || 'target'}</strong> to hunt{' '}
+              <strong>{detail.faction.name}</strong>.
+            </p>
+          </div>
+          {massacreLoading ? (
+            <div style={{ padding: '16px' }}>
+              <div className="skeleton-stack">
+                <div className="skeleton-line" />
+                <div className="skeleton-line" />
+              </div>
+            </div>
+          ) : massacreRows.length === 0 ? (
+            <div className="detail-empty" style={{ minBlockSize: '200px' }}>
+              <Radar size={24} strokeWidth={1.5} aria-hidden="true" />
+              <p style={{ margin: 0 }}>
+                No nearby mission hub systems (with 3+ factions within 10 Ly) found targeting{' '}
+                {primarySystemName || detail.faction.name}.
+              </p>
+            </div>
+          ) : (
+            <div className="table-wrapper" style={{ border: 'none', borderRadius: 0 }}>
+              <table className="nearby-table spacious-table">
+                <thead>
+                  <tr>
+                    <th>Take Missions From (Hub)</th>
+                    <th>→ Hunt In (Target)</th>
+                    <th>Stack</th>
+                    <th>Mission Board</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {massacreRows.map((hub) => (
+                    <tr key={hub.system_address}>
+                      <th>
+                        <button
+                          type="button"
+                          className="link-btn"
+                          style={{ fontWeight: 700, color: 'var(--text)' }}
+                          onClick={() => onSelectSystem(hub.system_address)}
+                        >
+                          {hub.name}
+                        </button>
+                        <div className="muted" style={{ fontSize: '0.74rem', fontWeight: 400 }}>
+                          {formatEdToken(hub.security) || '—'} security
+                        </div>
+                      </th>
+                      <td>
+                        <button
+                          type="button"
+                          className="link-btn"
+                          style={{ fontWeight: 600 }}
+                          onClick={() => onSelectSystem(hub.target_system.system_address)}
+                        >
+                          {hub.target_system.name}
+                        </button>{' '}
+                        <span className="mono muted" style={{ fontSize: '0.78rem' }}>
+                          ({hub.target_system.distance_ly} Ly)
+                        </span>
+                      </td>
+                      <td>
+                        <span className="state-pill state-ok mono" style={{ whiteSpace: 'nowrap' }}>
+                          {hub.faction_count} factions
+                        </span>
+                      </td>
+                      <td>
+                        {hub.anarchy_targets_10ly === 1 ? (
+                          <span className="state-pill state-ok" style={{ whiteSpace: 'nowrap' }}>
+                            Pure 1-Target
+                          </span>
+                        ) : (
+                          <span
+                            className="state-pill state-neutral"
+                            style={{ whiteSpace: 'nowrap' }}
+                            title="Other Anarchy systems exist within 10 Ly, so mission boards may split targets"
+                          >
+                            {hub.anarchy_targets_10ly} targets in 10 Ly
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       ) : null}
 

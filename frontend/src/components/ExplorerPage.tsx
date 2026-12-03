@@ -1127,156 +1127,88 @@ export function ExplorerPage({
                 </p>
               </div>
             ) : (
-              <div className="explorer-dir-grid">
-                {massacreHubs.map((hub) => {
-                  const showOriginDist =
-                    hub.target_system.name !== (nearOriginName || '') && hub.distance_ly > 0;
-                  return (
-                    <div
-                      key={hub.system_address}
-                      className="explorer-dir-card"
-                      style={{ cursor: 'default', gap: '10px' }}
-                    >
-                      <div
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'flex-start',
-                          gap: '8px',
-                        }}
-                      >
-                        <div style={{ minInlineSize: 0 }}>
-                          <div
-                            className="muted mono"
-                            style={{
-                              fontSize: '0.68rem',
-                              letterSpacing: '0.04em',
-                              textTransform: 'uppercase',
-                            }}
-                          >
-                            Mission Hub
-                          </div>
+              <div className="table-wrapper" style={{ border: 'none', borderRadius: 0 }}>
+                <table className="nearby-table spacious-table">
+                  <thead>
+                    <tr>
+                      <th>Take Missions From (Hub)</th>
+                      <th>→ Hunt In (Target)</th>
+                      <th>Pirate Faction</th>
+                      <th>Stack</th>
+                      <th>Mission Board</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {massacreHubs.map((hub) => (
+                      <tr key={hub.system_address}>
+                        <th>
                           <button
                             type="button"
                             className="link-btn"
-                            style={{
-                              color: 'var(--text)',
-                              textAlign: 'left',
-                              fontSize: '0.96rem',
-                              fontWeight: 700,
-                              whiteSpace: 'normal',
-                              lineHeight: 1.25,
-                            }}
+                            style={{ fontWeight: 700, color: 'var(--text)' }}
                             onClick={() => navigateToSystem(hub.system_address, false)}
                           >
                             {hub.name}
                           </button>
-                        </div>
-                        <span
-                          className="state-pill state-ok mono"
-                          style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
-                          title={`${hub.faction_count} non-Anarchy mission factions`}
-                        >
-                          {hub.faction_count}x stack
-                        </span>
-                      </div>
-
-                      <div
-                        style={{
-                          background: 'var(--bg)',
-                          border: '1px solid var(--border)',
-                          borderRadius: '6px',
-                          padding: '8px 10px',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: '4px',
-                        }}
-                      >
-                        <div
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: '6px',
-                            flexWrap: 'wrap',
-                            fontSize: '0.82rem',
-                          }}
-                        >
-                          <span>
-                            <span
-                              className="muted mono"
-                              style={{ fontSize: '0.68rem', marginInlineEnd: '5px' }}
-                            >
-                              HUNT IN
-                            </span>
-                            <button
-                              type="button"
-                              className="link-btn"
-                              style={{ fontWeight: 600 }}
-                              onClick={() =>
-                                navigateToSystem(hub.target_system.system_address, false)
-                              }
-                            >
-                              {hub.target_system.name}
-                            </button>{' '}
-                            <span className="mono muted">
-                              ({hub.target_system.distance_ly} Ly)
-                            </span>
+                          <div className="muted" style={{ fontSize: '0.74rem', fontWeight: 400 }}>
+                            {formatEdToken(hub.security) || '—'} security
+                          </div>
+                        </th>
+                        <td>
+                          <button
+                            type="button"
+                            className="link-btn"
+                            style={{ fontWeight: 600 }}
+                            onClick={() =>
+                              navigateToSystem(hub.target_system.system_address, false)
+                            }
+                          >
+                            {hub.target_system.name}
+                          </button>{' '}
+                          <span className="mono muted" style={{ fontSize: '0.78rem' }}>
+                            ({hub.target_system.distance_ly} Ly)
                           </span>
+                        </td>
+                        <td>
+                          <span>{hub.target_system.pirate_faction || 'Anarchy Pirates'}</span>
                           {hub.target_system.is_native_pirate ? (
                             <span
                               className="state-pill state-ok"
-                              style={{ whiteSpace: 'nowrap' }}
-                              title="Native Anarchy faction cannot retreat"
+                              style={{ marginInlineStart: '6px', whiteSpace: 'nowrap' }}
                             >
                               Native
                             </span>
                           ) : null}
-                        </div>
-                        {hub.target_system.pirate_faction ? (
-                          <div className="muted" style={{ fontSize: '0.78rem' }}>
-                            Pirates:{' '}
-                            <strong style={{ color: 'var(--text)' }}>
-                              {hub.target_system.pirate_faction}
-                            </strong>
-                          </div>
-                        ) : null}
-                      </div>
-
-                      <div
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          gap: '8px',
-                          flexWrap: 'wrap',
-                          fontSize: '0.76rem',
-                        }}
-                        className="muted"
-                      >
-                        {hub.anarchy_targets_10ly === 1 ? (
-                          <span className="state-pill state-ok" style={{ whiteSpace: 'nowrap' }}>
-                            Pure 1-Target
-                          </span>
-                        ) : hub.anarchy_targets_10ly ? (
+                        </td>
+                        <td>
                           <span
-                            className="state-pill state-neutral"
+                            className="state-pill state-ok mono"
                             style={{ whiteSpace: 'nowrap' }}
-                            title="Other Anarchy systems exist within 10 Ly, so mission boards may split targets"
                           >
-                            {hub.anarchy_targets_10ly} targets in 10 Ly
+                            {hub.faction_count} factions
                           </span>
-                        ) : (
-                          <span />
-                        )}
-                        <span>
-                          {formatEdToken(hub.security) || '—'} sec
-                          {showOriginDist ? ` · ${hub.distance_ly.toFixed(1)} Ly away` : ''}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
+                        </td>
+                        <td>
+                          {hub.anarchy_targets_10ly === 1 ? (
+                            <span className="state-pill state-ok" style={{ whiteSpace: 'nowrap' }}>
+                              Pure 1-Target
+                            </span>
+                          ) : hub.anarchy_targets_10ly ? (
+                            <span
+                              className="state-pill state-neutral"
+                              style={{ whiteSpace: 'nowrap' }}
+                              title="Other Anarchy systems exist within 10 Ly, so mission boards may split targets"
+                            >
+                              {hub.anarchy_targets_10ly} targets in 10 Ly
+                            </span>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
           </div>
