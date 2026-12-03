@@ -289,20 +289,36 @@ router.get('/api/carriers/:id', async (req, res) => {
       ),
       pool.query(
         `SELECT display_name, docking_access, notorious_allowed, tariff_pct, services,
-                squadron_tag, jump_destination, jump_eta, public_note, is_public, updated_at
+                squadron_tag, jump_destination, jump_eta, public_note, is_public,
+                carrier_image_url, updated_at
          FROM carrier_settings
          WHERE market_id = ? AND is_public = 1
          LIMIT 1`,
         [c.market_id]
       ),
       pool.query(
-        'SELECT services FROM carrier_eddn_meta WHERE market_id = ? LIMIT 1',
+        'SELECT services, fuel_level, jump_range_curr, cargo_used, cargo_capacity FROM carrier_eddn_meta WHERE market_id = ? LIMIT 1',
         [c.market_id]
       ),
     ]);
 
     const sRow = settingsRows[0][0] ?? null;
-    const eddnServices = parseJsonArray(eddnMetaRows[0][0]?.services);
+    const metaRow = eddnMetaRows[0][0] ?? null;
+    const eddnServices = parseJsonArray(metaRow?.services);
+    const telemetry = metaRow
+      ? {
+          fuel_level: metaRow.fuel_level !== null && metaRow.fuel_level !== undefined ? Number(metaRow.fuel_level) : null,
+          jump_range_curr:
+            metaRow.jump_range_curr !== null && metaRow.jump_range_curr !== undefined
+              ? Number(metaRow.jump_range_curr)
+              : null,
+          cargo_used: metaRow.cargo_used !== null && metaRow.cargo_used !== undefined ? Number(metaRow.cargo_used) : null,
+          cargo_capacity:
+            metaRow.cargo_capacity !== null && metaRow.cargo_capacity !== undefined
+              ? Number(metaRow.cargo_capacity)
+              : null,
+        }
+      : null;
     const publicSettings = sRow
       ? {
           display_name: sRow.display_name || '',
@@ -314,6 +330,7 @@ router.get('/api/carriers/:id', async (req, res) => {
           jump_destination: sRow.jump_destination || '',
           jump_eta: sRow.jump_eta || '',
           public_note: sRow.public_note || '',
+          carrier_image_url: sRow.carrier_image_url || '',
           updated_at: sRow.updated_at,
         }
       : null;
@@ -332,6 +349,7 @@ router.get('/api/carriers/:id', async (req, res) => {
         distance_ls: c.distance_ls !== null ? Number(c.distance_ls) : null,
         max_pad_size: c.max_pad_size || 'L',
         services: eddnServices,
+        telemetry,
         verified: Boolean(Number(c.verified ?? 0)),
         updated_at: c.updated_at,
       },
@@ -452,7 +470,7 @@ router.get('/api/dashboard', requireAuth, async (req, res) => {
                 cc.verified_at, cc.created_at,
                 st.name AS station_name, st.distance_ls, st.max_pad_size, st.updated_at AS eddn_updated_at,
                 s.system_address, s.name AS system_name,
-                cem.services AS eddn_services,
+                cem.services AS eddn_services, cem.fuel_level, cem.jump_range_curr, cem.cargo_used, cem.cargo_capacity,
                 cs.display_name, cs.docking_access, cs.notorious_allowed, cs.tariff_pct, cs.services,
                 cs.squadron_tag, cs.jump_destination, cs.jump_eta, cs.public_note, cs.is_public,
                 cs.discord_webhook_url, cs.discord_notify_jumps, cs.discord_alerts, cs.carrier_image_url,
@@ -506,6 +524,14 @@ router.get('/api/dashboard', requireAuth, async (req, res) => {
         active_promotions: Number(r.active_promotions ?? 0),
         eddn_updated_at: r.eddn_updated_at,
         eddn_services: parseJsonArray(r.eddn_services),
+        telemetry: {
+          fuel_level: r.fuel_level !== null && r.fuel_level !== undefined ? Number(r.fuel_level) : null,
+          jump_range_curr:
+            r.jump_range_curr !== null && r.jump_range_curr !== undefined ? Number(r.jump_range_curr) : null,
+          cargo_used: r.cargo_used !== null && r.cargo_used !== undefined ? Number(r.cargo_used) : null,
+          cargo_capacity:
+            r.cargo_capacity !== null && r.cargo_capacity !== undefined ? Number(r.cargo_capacity) : null,
+        },
         settings: {
           display_name: r.display_name || '',
           docking_access: r.docking_access || 'all',

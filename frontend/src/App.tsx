@@ -34,25 +34,72 @@ const ApiDocsPage = lazy(() =>
 const DashboardPage = lazy(() =>
   import('./components/DashboardPage').then((m) => ({ default: m.DashboardPage }))
 );
+const CarrierProfilePage = lazy(() =>
+  import('./components/CarrierProfilePage').then((m) => ({ default: m.CarrierProfilePage }))
+);
 
-type View = 'landing' | 'explorer' | 'trade' | 'api' | 'dashboard';
+type View = 'landing' | 'explorer' | 'trade' | 'api' | 'dashboard' | 'carrier';
 type ThemeMode = 'light dark' | 'dark' | 'light';
 
-function parseHash(): { view: View; systemAddress: string | null; factionId: number | null } {
-  const hash = window.location.hash.replace(/^#/, '');
-  if (hash === 'explorer') return { view: 'explorer', systemAddress: null, factionId: null };
-  if (hash === 'trade') return { view: 'trade', systemAddress: null, factionId: null };
-  if (hash === 'api') return { view: 'api', systemAddress: null, factionId: null };
-  if (hash === 'dashboard') return { view: 'dashboard', systemAddress: null, factionId: null };
-  const sysMatch = hash.match(/^system\/(\d+)$/);
+function pushPath(path: string) {
+  if (window.location.pathname !== path || window.location.hash !== '') {
+    window.history.pushState(null, '', path);
+  }
+}
+
+function parseRoute(): {
+  view: View;
+  systemAddress: string | null;
+  factionId: number | null;
+  carrierId: string | null;
+} {
+  const pathname = window.location.pathname.replace(/^\/+|\/+$/g, '');
+  const legacyHash = window.location.hash.replace(/^#\/?/, '');
+  const routeStr = pathname || legacyHash;
+
+  const normalizeLegacy = (view: View) => {
+    if (!pathname && legacyHash && view !== 'landing') {
+      window.history.replaceState(null, '', `/${legacyHash}`);
+    }
+  };
+
+  if (routeStr === 'explorer') {
+    normalizeLegacy('explorer');
+    return { view: 'explorer', systemAddress: null, factionId: null, carrierId: null };
+  }
+  if (routeStr === 'trade') {
+    normalizeLegacy('trade');
+    return { view: 'trade', systemAddress: null, factionId: null, carrierId: null };
+  }
+  if (routeStr === 'api') {
+    normalizeLegacy('api');
+    return { view: 'api', systemAddress: null, factionId: null, carrierId: null };
+  }
+  if (routeStr === 'dashboard') {
+    normalizeLegacy('dashboard');
+    return { view: 'dashboard', systemAddress: null, factionId: null, carrierId: null };
+  }
+  const carrierMatch = routeStr.match(/^carrier\/([^/?#]+)$/);
+  if (carrierMatch) {
+    normalizeLegacy('carrier');
+    return {
+      view: 'carrier',
+      systemAddress: null,
+      factionId: null,
+      carrierId: decodeURIComponent(carrierMatch[1]),
+    };
+  }
+  const sysMatch = routeStr.match(/^system\/(\d+)$/);
   if (sysMatch) {
-    return { view: 'explorer', systemAddress: sysMatch[1], factionId: null };
+    normalizeLegacy('explorer');
+    return { view: 'explorer', systemAddress: sysMatch[1], factionId: null, carrierId: null };
   }
-  const facMatch = hash.match(/^faction\/(\d+)$/);
+  const facMatch = routeStr.match(/^faction\/(\d+)$/);
   if (facMatch) {
-    return { view: 'explorer', systemAddress: null, factionId: Number(facMatch[1]) };
+    normalizeLegacy('explorer');
+    return { view: 'explorer', systemAddress: null, factionId: Number(facMatch[1]), carrierId: null };
   }
-  return { view: 'landing', systemAddress: null, factionId: null };
+  return { view: 'landing', systemAddress: null, factionId: null, carrierId: null };
 }
 
 function getInitialTheme(): ThemeMode {
@@ -66,7 +113,7 @@ function getInitialTheme(): ThemeMode {
 }
 
 export function App() {
-  const [route, setRoute] = useState(parseHash);
+  const [route, setRoute] = useState(parseRoute);
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [stats, setStats] = useState<BgsStats | null>(null);
   const [recentSystems, setRecentSystems] = useState<SystemSummary[]>([]);
@@ -124,17 +171,8 @@ export function App() {
   } = useWatchlist();
 
   const navigate = useCallback((next: View) => {
-    if (next === 'landing') {
-      if (window.location.hash !== '') {
-        window.history.pushState(null, '', window.location.pathname + window.location.search);
-      }
-    } else {
-      const targetHash = `#${next}`;
-      if (window.location.hash !== targetHash) {
-        window.location.hash = next;
-      }
-    }
-    setRoute({ view: next, systemAddress: null, factionId: null });
+    pushPath(next === 'landing' ? '/' : `/${next}`);
+    setRoute({ view: next, systemAddress: null, factionId: null, carrierId: null });
   }, []);
 
   useEffect(() => {
@@ -155,7 +193,7 @@ export function App() {
 
   useEffect(() => {
     const onRouteChange = () => {
-      setRoute(parseHash());
+      setRoute(parseRoute());
     };
     window.addEventListener('hashchange', onRouteChange);
     window.addEventListener('popstate', onRouteChange);
@@ -223,26 +261,18 @@ export function App() {
   }, []);
 
   const handleInspectSystem = useCallback((address: string) => {
-    const targetHash = `#system/${address}`;
-    if (window.location.hash !== targetHash) {
-      window.location.hash = `system/${address}`;
-    }
-    setRoute({ view: 'explorer', systemAddress: address, factionId: null });
+    pushPath(`/system/${address}`);
+    setRoute({ view: 'explorer', systemAddress: address, factionId: null, carrierId: null });
   }, []);
 
   const handleInspectFaction = useCallback((id: number) => {
-    const targetHash = `#faction/${id}`;
-    if (window.location.hash !== targetHash) {
-      window.location.hash = `faction/${id}`;
-    }
-    setRoute({ view: 'explorer', systemAddress: null, factionId: id });
+    pushPath(`/faction/${id}`);
+    setRoute({ view: 'explorer', systemAddress: null, factionId: id, carrierId: null });
   }, []);
 
   const handleClearSelection = useCallback(() => {
-    if (window.location.hash !== '#explorer') {
-      window.location.hash = 'explorer';
-    }
-    setRoute({ view: 'explorer', systemAddress: null, factionId: null });
+    pushPath('/explorer');
+    setRoute({ view: 'explorer', systemAddress: null, factionId: null, carrierId: null });
   }, []);
 
   const ThemeIcon = theme === 'dark' ? Moon : theme === 'light' ? Sun : Monitor;
@@ -253,7 +283,7 @@ export function App() {
         <div className="header-inner">
           <div className="header-left">
             <a
-              href="#landing"
+              href="/"
               className="brand"
               onClick={(e) => {
                 e.preventDefault();
@@ -270,7 +300,7 @@ export function App() {
               <ul className="nav-links">
                 <li>
                   <a
-                    href="#landing"
+                    href="/"
                     className="nav-link"
                     aria-current={view === 'landing' ? 'page' : undefined}
                     onClick={(e) => {
@@ -284,7 +314,7 @@ export function App() {
                 </li>
                 <li>
                   <a
-                    href="#explorer"
+                    href="/explorer"
                     className="nav-link"
                     aria-current={view === 'explorer' ? 'page' : undefined}
                     onMouseEnter={() => void loadExplorerPage()}
@@ -300,7 +330,7 @@ export function App() {
                 </li>
                 <li>
                   <a
-                    href="#trade"
+                    href="/trade"
                     className="nav-link"
                     aria-current={view === 'trade' ? 'page' : undefined}
                     onClick={(e) => {
@@ -314,7 +344,7 @@ export function App() {
                 </li>
                 <li>
                   <a
-                    href="#api"
+                    href="/api"
                     className="nav-link"
                     aria-current={view === 'api' ? 'page' : undefined}
                     onClick={(e) => {
@@ -329,7 +359,7 @@ export function App() {
                 {user ? (
                   <li>
                     <a
-                      href="#dashboard"
+                      href="/dashboard"
                       className="nav-link"
                       aria-current={view === 'dashboard' ? 'page' : undefined}
                       onClick={(e) => {
@@ -447,6 +477,14 @@ export function App() {
           {view === 'trade' ? <TradePage onInspectSystem={handleInspectSystem} /> : null}
 
           {view === 'api' ? <ApiDocsPage /> : null}
+
+          {view === 'carrier' && route.carrierId ? (
+            <CarrierProfilePage
+              carrierId={route.carrierId}
+              onInspectSystem={handleInspectSystem}
+              onBack={() => navigate('trade')}
+            />
+          ) : null}
 
           {view === 'dashboard' ? (
             <DashboardPage

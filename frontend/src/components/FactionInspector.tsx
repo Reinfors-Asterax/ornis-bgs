@@ -121,7 +121,7 @@ export function FactionInspector({
 
   async function copyShareLink() {
     try {
-      await navigator.clipboard.writeText(`${window.location.origin}/#faction/${factionId}`);
+      await navigator.clipboard.writeText(`${window.location.origin}/faction/${factionId}`);
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 1500);
     } catch {
@@ -503,6 +503,21 @@ export function FactionInspector({
                           ) : null}
                           {s.is_controlling ? (
                             <span className="state-pill state-ok">Control</span>
+                          ) : null}
+                          {Number(s.influence) >= 0.7 ? (
+                            <span
+                              className="state-pill state-ok"
+                              title="Approaching 75% Expansion threshold"
+                            >
+                              Expansion Watch
+                            </span>
+                          ) : !s.is_native && Number(s.influence) > 0 && Number(s.influence) <= 0.05 ? (
+                            <span
+                              className="state-pill state-danger"
+                              title="Low influence — at risk of Retreat"
+                            >
+                              Retreat Risk
+                            </span>
                           ) : null}
                         </div>
                       </th>

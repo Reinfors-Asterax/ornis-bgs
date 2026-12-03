@@ -15,6 +15,7 @@ import authRouter from './routes/auth.js';
 import carriersRouter from './routes/carriers.js';
 import edmcRouter from './routes/edmc.js';
 import promotionsRouter from './routes/promotions.js';
+import squadronsRouter from './routes/squadrons.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const frontendDist = path.resolve(__dirname, '../../frontend/dist');
@@ -157,6 +158,7 @@ app.use(authRouter);
 app.use(carriersRouter);
 app.use(edmcRouter);
 app.use(promotionsRouter);
+app.use(squadronsRouter);
 
 if (fs.existsSync(frontendDist)) {
   app.use(

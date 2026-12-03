@@ -249,6 +249,10 @@ CREATE TABLE IF NOT EXISTS carrier_settings (
 CREATE TABLE IF NOT EXISTS carrier_eddn_meta (
   market_id BIGINT UNSIGNED NOT NULL,
   services JSON DEFAULT NULL,
+  fuel_level SMALLINT UNSIGNED DEFAULT NULL,
+  jump_range_curr DOUBLE DEFAULT NULL,
+  cargo_used INT UNSIGNED DEFAULT NULL,
+  cargo_capacity INT UNSIGNED DEFAULT NULL,
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (market_id),
   CONSTRAINT fk_carrier_eddn_meta_station
@@ -297,4 +301,79 @@ CREATE TABLE IF NOT EXISTS user_edmc_tokens (
   CONSTRAINT fk_edmc_tokens_user
     FOREIGN KEY (user_id) REFERENCES users (id)
     ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS squadrons (
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  name VARCHAR(64) NOT NULL,
+  tag VARCHAR(8) DEFAULT '',
+  bio VARCHAR(500) DEFAULT '',
+  avatar_url VARCHAR(500) DEFAULT '',
+  discord_webhook_url VARCHAR(255) DEFAULT '',
+  invite_token VARCHAR(12) NOT NULL,
+  leader_user_id INT UNSIGNED NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_squadrons_invite_token (invite_token),
+  KEY idx_squadrons_leader (leader_user_id),
+  CONSTRAINT fk_squadrons_leader
+    FOREIGN KEY (leader_user_id) REFERENCES users (id)
+    ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS squadron_ranks (
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  squadron_id INT UNSIGNED NOT NULL,
+  name VARCHAR(32) NOT NULL,
+  priority SMALLINT UNSIGNED NOT NULL DEFAULT 10,
+  permissions JSON NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_squadron_ranks_sq (squadron_id, priority),
+  CONSTRAINT fk_squadron_ranks_sq
+    FOREIGN KEY (squadron_id) REFERENCES squadrons (id)
+    ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS squadron_members (
+  squadron_id INT UNSIGNED NOT NULL,
+  user_id INT UNSIGNED NOT NULL,
+  rank_id INT UNSIGNED DEFAULT NULL,
+  joined_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (squadron_id, user_id),
+  UNIQUE KEY uq_squadron_members_user (user_id),
+  KEY idx_squadron_members_rank (rank_id),
+  CONSTRAINT fk_squadron_members_sq
+    FOREIGN KEY (squadron_id) REFERENCES squadrons (id)
+    ON DELETE CASCADE,
+  CONSTRAINT fk_squadron_members_user
+    FOREIGN KEY (user_id) REFERENCES users (id)
+    ON DELETE CASCADE,
+  CONSTRAINT fk_squadron_members_rank
+    FOREIGN KEY (rank_id) REFERENCES squadron_ranks (id)
+    ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS squadron_bgs_ops (
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  squadron_id INT UNSIGNED NOT NULL,
+  title VARCHAR(120) NOT NULL,
+  system_name VARCHAR(128) NOT NULL,
+  faction_name VARCHAR(128) DEFAULT '',
+  objective_type VARCHAR(32) NOT NULL DEFAULT 'influence',
+  priority VARCHAR(16) NOT NULL DEFAULT 'normal',
+  notes VARCHAR(500) DEFAULT '',
+  status VARCHAR(16) NOT NULL DEFAULT 'active',
+  created_by_user_id INT UNSIGNED DEFAULT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_squadron_ops_sq_status (squadron_id, status),
+  CONSTRAINT fk_squadron_ops_sq
+    FOREIGN KEY (squadron_id) REFERENCES squadrons (id)
+    ON DELETE CASCADE,
+  CONSTRAINT fk_squadron_ops_creator
+    FOREIGN KEY (created_by_user_id) REFERENCES users (id)
+    ON DELETE SET NULL
 ) ENGINE=InnoDB;

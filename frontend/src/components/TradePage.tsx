@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight, Package, Repeat, Search, TrendingUp } from 'lucide-react';
-import type { CommodityInfo, MarketBestEntry, TradeRoute } from '../types';
+import type { CommodityInfo, MarketBestEntry, TradeLoop, TradeRoute } from '../types';
 import { formatCompactNumber, formatNumber, formatRelativeTime, formatUtcTime } from '../lib/format';
 
-type TradeMode = 'routes' | 'best';
+type TradeMode = 'routes' | 'loops' | 'best';
 
 interface TradePageProps {
   onInspectSystem: (address: string) => void;
@@ -33,6 +33,7 @@ export function TradePage({ onInspectSystem }: TradePageProps) {
   const [bestFaction, setBestFaction] = useState('');
 
   const [routes, setRoutes] = useState<TradeRoute[]>([]);
+  const [loops, setLoops] = useState<TradeLoop[]>([]);
   const [bestRows, setBestRows] = useState<MarketBestEntry[]>([]);
   const [originName, setOriginName] = useState<string | null>(null);
   const [activeCommodityName, setActiveCommodityName] = useState<string | null>(null);
@@ -77,6 +78,29 @@ export function TradePage({ onInspectSystem }: TradePageProps) {
           error?: string;
         };
         setRoutes(json.data);
+        setOriginName(json.origin?.name ?? null);
+        if (json.error) setError(json.error);
+      } else if (mode === 'loops') {
+        const params = new URLSearchParams({
+          near: near.trim() || 'Sol',
+          radius: radius || '60',
+          maxHop: maxHop || '40',
+          minPad,
+          minQty: minQty || '100',
+          cargo: cargo || '720',
+          includeCarriers: String(includeCarriers),
+          limit: '25',
+        });
+        if (maxLs.trim()) params.set('maxLs', maxLs.trim());
+
+        const res = await fetch(`/api/markets/loops?${params.toString()}`);
+        if (!res.ok) throw new Error('Failed to find round-trip loops');
+        const json = (await res.json()) as {
+          origin?: { name: string } | null;
+          data: TradeLoop[];
+          error?: string;
+        };
+        setLoops(json.data ?? []);
         setOriginName(json.origin?.name ?? null);
         if (json.error) setError(json.error);
       } else {
@@ -131,7 +155,7 @@ export function TradePage({ onInspectSystem }: TradePageProps) {
           </p>
         </div>
 
-        <div className="segmented" style={{ minInlineSize: '260px' }} role="tablist" aria-label="Trade tool">
+        <div className="segmented" style={{ minInlineSize: '360px' }} role="tablist" aria-label="Trade tool">
           <button
             type="button"
             role="tab"
@@ -143,6 +167,18 @@ export function TradePage({ onInspectSystem }: TradePageProps) {
             }}
           >
             Route Finder
+          </button>
+          <button
+            type="button"
+            role="tab"
+            className="seg-btn"
+            aria-selected={mode === 'loops'}
+            onClick={() => {
+              setMode('loops');
+              setError(null);
+            }}
+          >
+            Round-Trip Loops
           </button>
           <button
             type="button"
@@ -184,7 +220,7 @@ export function TradePage({ onInspectSystem }: TradePageProps) {
             />
           </label>
 
-          {mode === 'routes' ? (
+          {mode === 'routes' || mode === 'loops' ? (
             <>
               <label className="trade-field">
                 <span>Max hop (Ly)</span>
@@ -274,7 +310,7 @@ export function TradePage({ onInspectSystem }: TradePageProps) {
             />
           </label>
 
-          {mode === 'routes' ? (
+          {mode === 'routes' || mode === 'loops' ? (
             <>
               <label className="trade-field">
                 <span>Commodity (optional)</span>
@@ -336,7 +372,9 @@ export function TradePage({ onInspectSystem }: TradePageProps) {
                 ? 'Searching...'
                 : mode === 'routes'
                   ? 'Find Trade Routes'
-                  : 'Find Best Prices'}
+                  : mode === 'loops'
+                    ? 'Find Round-Trip Loops'
+                    : 'Find Best Prices'}
             </span>
           </button>
         </div>
@@ -469,6 +507,110 @@ export function TradePage({ onInspectSystem }: TradePageProps) {
                         <span>·</span>
                         <span title={formatUtcTime(r.sell.updated_at)}>
                           {formatRelativeTime(r.sell.updated_at)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )
+        ) : mode === 'loops' ? (
+          loops.length === 0 ? (
+            <div className="inspector-card">
+              <div className="detail-empty" style={{ minBlockSize: '220px' }}>
+                <Repeat size={24} strokeWidth={1.5} aria-hidden="true" />
+                <p style={{ margin: 0 }}>
+                  No profitable round-trip loops found near {originName ?? near} with these filters.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="trade-route-list">
+              {loops.map((loop, idx) => (
+                <div
+                  key={`${loop.leg1.buy.market_id}-${loop.leg1.sell.market_id}-${idx}`}
+                  className="trade-route-card"
+                >
+                  <div className="trade-route-head">
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <Repeat size={15} strokeWidth={1.75} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                      <strong>
+                        {loop.leg1.buy.station_name} ⇄ {loop.leg1.sell.station_name}
+                      </strong>
+                      <span className="sub-state-tag mono">{loop.hop_ly} Ly loop</span>
+                    </div>
+                    <div className="trade-profit-pill mono">
+                      +{formatNumber(loop.total_profit_per_ton)} Cr/t round-trip ·{' '}
+                      <strong>{formatCompactNumber(loop.total_profit)} Cr</strong>
+                    </div>
+                  </div>
+
+                  <div className="trade-legs">
+                    <div className="trade-leg">
+                      <span className="trade-leg-label">
+                        OUTBOUND · {loop.leg1.commodity_name} (+{formatNumber(loop.leg1.profit_per_ton)} Cr/t)
+                      </span>
+                      <div className="trade-leg-station">
+                        <strong>
+                          {loop.leg1.buy.station_name} → {loop.leg1.sell.station_name}
+                        </strong>
+                      </div>
+                      <div className="trade-leg-meta">
+                        <button
+                          type="button"
+                          className="link-btn"
+                          onClick={() => onInspectSystem(loop.leg1.buy.system_address)}
+                        >
+                          {loop.leg1.buy.system_name}
+                        </button>
+                        <span>→</span>
+                        <button
+                          type="button"
+                          className="link-btn"
+                          onClick={() => onInspectSystem(loop.leg1.sell.system_address)}
+                        >
+                          {loop.leg1.sell.system_name}
+                        </button>
+                        <span>·</span>
+                        <span className="mono">
+                          {formatNumber(loop.leg1.buy.price)} → {formatNumber(loop.leg1.sell.price)} Cr
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="trade-leg-arrow" aria-hidden="true">
+                      <Repeat size={17} strokeWidth={1.75} />
+                    </div>
+
+                    <div className="trade-leg">
+                      <span className="trade-leg-label">
+                        RETURN · {loop.leg2.commodity_name} (+{formatNumber(loop.leg2.profit_per_ton)} Cr/t)
+                      </span>
+                      <div className="trade-leg-station">
+                        <strong>
+                          {loop.leg2.buy.station_name} → {loop.leg2.sell.station_name}
+                        </strong>
+                      </div>
+                      <div className="trade-leg-meta">
+                        <button
+                          type="button"
+                          className="link-btn"
+                          onClick={() => onInspectSystem(loop.leg2.buy.system_address)}
+                        >
+                          {loop.leg2.buy.system_name}
+                        </button>
+                        <span>→</span>
+                        <button
+                          type="button"
+                          className="link-btn"
+                          onClick={() => onInspectSystem(loop.leg2.sell.system_address)}
+                        >
+                          {loop.leg2.sell.system_name}
+                        </button>
+                        <span>·</span>
+                        <span className="mono">
+                          {formatNumber(loop.leg2.buy.price)} → {formatNumber(loop.leg2.sell.price)} Cr
                         </span>
                       </div>
                     </div>

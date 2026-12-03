@@ -176,7 +176,7 @@ export function CarrierPromoSection({
           <button
             type="button"
             className="btn btn-sm"
-            onClick={() => onRequireAuth('signup')}
+            onClick={() => onRequireAuth('login')}
           >
             <ShieldCheck size={14} strokeWidth={1.75} aria-hidden="true" />
             <span>Sign in to promote carrier</span>

@@ -116,9 +116,12 @@ async function isSchemaUpToDate() {
          (SELECT system_count FROM factions LIMIT 0) _f,
          (SELECT is_carrier FROM stations LIMIT 0) _s,
          (SELECT discord_webhook_url, discord_notify_jumps, discord_alerts, carrier_image_url FROM carrier_settings LIMIT 0) _cs,
+         (SELECT fuel_level FROM carrier_eddn_meta LIMIT 0) _cem,
          (SELECT verified_via FROM carrier_claims LIMIT 0) _cc,
          (SELECT user_id FROM user_edmc_tokens LIMIT 0) _et,
-         (SELECT id FROM carrier_recovery_challenges LIMIT 0) _rc
+         (SELECT id FROM carrier_recovery_challenges LIMIT 0) _rc,
+         (SELECT id FROM squadrons LIMIT 0) _sq,
+         (SELECT id FROM squadron_bgs_ops LIMIT 0) _sqo
        LIMIT 0`
     );
     return true;
@@ -163,6 +166,10 @@ export async function initDatabase() {
     ensureColumn('carrier_settings', 'discord_notify_jumps', 'TINYINT(1) NOT NULL DEFAULT 1'),
     ensureColumn('carrier_settings', 'discord_alerts', 'JSON DEFAULT NULL'),
     ensureColumn('carrier_settings', 'carrier_image_url', "VARCHAR(500) DEFAULT ''"),
+    ensureColumn('carrier_eddn_meta', 'fuel_level', 'SMALLINT UNSIGNED DEFAULT NULL'),
+    ensureColumn('carrier_eddn_meta', 'jump_range_curr', 'DOUBLE DEFAULT NULL'),
+    ensureColumn('carrier_eddn_meta', 'cargo_used', 'INT UNSIGNED DEFAULT NULL'),
+    ensureColumn('carrier_eddn_meta', 'cargo_capacity', 'INT UNSIGNED DEFAULT NULL'),
     ensureColumn('carrier_claims', 'verified_via', "VARCHAR(16) NOT NULL DEFAULT 'legacy'"),
   ]);
   await Promise.all([

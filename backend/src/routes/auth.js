@@ -164,13 +164,23 @@ router.post('/api/auth/signup', async (req, res) => {
     return;
   }
 
-  const check = await verifyAsterlythToken(asterlythToken, username);
-  if (!check.ok) {
-    res.status(check.statusCode ?? 403).json({ error: check.error, status: check.status });
-    return;
-  }
-
   try {
+    const [existing] = await pool.query('SELECT 1 FROM users WHERE username = ? LIMIT 1', [
+      username,
+    ]);
+    if (existing.length > 0) {
+      res.status(409).json({
+        error: 'That CMDR name is already registered. Please switch to Sign in instead.',
+      });
+      return;
+    }
+
+    const check = await verifyAsterlythToken(asterlythToken, username);
+    if (!check.ok) {
+      res.status(check.statusCode ?? 403).json({ error: check.error, status: check.status });
+      return;
+    }
+
     const passwordHash = await hashPassword(password);
     const [result] = await pool.query(
       'INSERT INTO users (username, password_hash, asterlyth_status) VALUES (?, ?, ?)',

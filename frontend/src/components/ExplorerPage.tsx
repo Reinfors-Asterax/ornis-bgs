@@ -51,6 +51,17 @@ const CONFLICT_TYPES = [
   { value: 'civilwar', label: 'Civil War' },
   { value: 'election', label: 'Election' },
 ];
+const EXPLORER_ECONOMIES = [
+  'High Tech',
+  'Industrial',
+  'Refinery',
+  'Extraction',
+  'Agriculture',
+  'Military',
+  'Tourism',
+  'Service',
+  'Colony',
+];
 const CLIENT_CACHE_TTL_MS = 30000;
 const systemDetailCache = new Map<string, { detail: SystemDetail; expiresAt: number }>();
 const factionDetailCache = new Map<number, { detail: FactionDetail; expiresAt: number }>();
@@ -138,6 +149,7 @@ export function ExplorerPage({
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [stateFilter, setStateFilter] = useState('');
+  const [economyFilter, setEconomyFilter] = useState('');
   const [nearSystem, setNearSystem] = useState('');
   const [debouncedNear, setDebouncedNear] = useState('');
   const [radiusLy, setRadiusLy] = useState('30');
@@ -393,7 +405,14 @@ export function ExplorerPage({
 
     async function runQuery() {
       // Seed default systems directory instantly from App-level preloaded systems
-      if (mode === 'systems' && !q && !near && !stateFilter && initialSystems.length > 0) {
+      if (
+        mode === 'systems' &&
+        !q &&
+        !near &&
+        !stateFilter &&
+        !economyFilter &&
+        initialSystems.length > 0
+      ) {
         setSystemResults(initialSystems);
         setNearOriginName(null);
         setHasMore(initialSystems.length >= 24);
@@ -403,7 +422,7 @@ export function ExplorerPage({
 
       const searchKey =
         mode === 'systems'
-          ? `sys:${q.toLowerCase()}:${stateFilter}:${near.toLowerCase()}:${radiusLy || '30'}`
+          ? `sys:${q.toLowerCase()}:${stateFilter}:${economyFilter}:${near.toLowerCase()}:${radiusLy || '30'}`
           : mode === 'factions'
             ? `fac:${q.toLowerCase()}`
             : `conf:${q.toLowerCase()}:${conflictType}`;
@@ -430,6 +449,7 @@ export function ExplorerPage({
           const params = new URLSearchParams({ limit: '24', offset: '0' });
           if (q) params.set('q', q);
           if (stateFilter) params.set('state', stateFilter);
+          if (economyFilter) params.set('economy', economyFilter);
           if (near) {
             params.set('near', near);
             params.set('radius', radiusLy || '30');
@@ -501,7 +521,7 @@ export function ExplorerPage({
 
     void runQuery();
     return () => controller.abort();
-  }, [mode, debouncedQuery, stateFilter, debouncedNear, radiusLy, conflictType]);
+  }, [mode, debouncedQuery, stateFilter, economyFilter, debouncedNear, radiusLy, conflictType]);
 
   async function loadMore() {
     if (loadingMore || !hasMore) return;
@@ -514,6 +534,7 @@ export function ExplorerPage({
         });
         if (debouncedQuery) params.set('q', debouncedQuery);
         if (stateFilter) params.set('state', stateFilter);
+        if (economyFilter) params.set('economy', economyFilter);
         if (debouncedNear) {
           params.set('near', debouncedNear);
           params.set('radius', radiusLy || '30');
@@ -574,7 +595,10 @@ export function ExplorerPage({
     hasDetailOpen &&
     resultsOpen &&
     ((mode === 'systems' &&
-      (debouncedQuery.length > 0 || debouncedNear.length > 0 || stateFilter.length > 0)) ||
+      (debouncedQuery.length > 0 ||
+        debouncedNear.length > 0 ||
+        stateFilter.length > 0 ||
+        economyFilter.length > 0)) ||
       (mode === 'factions' && debouncedQuery.length > 0));
 
   return (
@@ -715,7 +739,7 @@ export function ExplorerPage({
             <button
               type="button"
               className={
-                filtersOpen || stateFilter || nearSystem.trim()
+                filtersOpen || stateFilter || economyFilter || nearSystem.trim()
                   ? 'btn btn-sm filter-toggle-active'
                   : 'btn btn-sm'
               }
@@ -724,9 +748,9 @@ export function ExplorerPage({
             >
               <SlidersHorizontal size={14} strokeWidth={1.75} aria-hidden="true" />
               <span>Filters</span>
-              {(stateFilter ? 1 : 0) + (nearSystem.trim() ? 1 : 0) > 0 ? (
+              {(stateFilter ? 1 : 0) + (economyFilter ? 1 : 0) + (nearSystem.trim() ? 1 : 0) > 0 ? (
                 <span className="tab-count">
-                  {(stateFilter ? 1 : 0) + (nearSystem.trim() ? 1 : 0)}
+                  {(stateFilter ? 1 : 0) + (economyFilter ? 1 : 0) + (nearSystem.trim() ? 1 : 0)}
                 </span>
               ) : null}
             </button>
@@ -783,13 +807,30 @@ export function ExplorerPage({
                 />
                 <span className="radius-unit mono">Ly</span>
               </div>
-              {stateFilter || nearSystem.trim() ? (
+              <select
+                className="api-param-input"
+                aria-label="Filter by system economy"
+                value={economyFilter}
+                onChange={(e) => {
+                  setEconomyFilter(e.target.value);
+                  setResultsOpen(true);
+                }}
+              >
+                <option value="">All economies</option>
+                {EXPLORER_ECONOMIES.map((econ) => (
+                  <option key={econ} value={econ}>
+                    {econ}
+                  </option>
+                ))}
+              </select>
+              {stateFilter || economyFilter || nearSystem.trim() ? (
                 <button
                   type="button"
                   className="link-btn"
                   style={{ fontSize: '0.8rem', marginInlineStart: 'auto' }}
                   onClick={() => {
                     setStateFilter('');
+                    setEconomyFilter('');
                     setNearSystem('');
                     setRadiusLy('30');
                   }}
@@ -1035,8 +1076,8 @@ export function ExplorerPage({
                       ? `Systems within ${radiusLy || 30} Ly of ${nearOriginName}`
                       : debouncedQuery
                         ? `Systems matching "${debouncedQuery}"`
-                        : stateFilter
-                          ? `Systems in ${stateFilter}`
+                        : stateFilter || economyFilter
+                          ? `Systems${stateFilter ? ` in ${stateFilter}` : ''}${economyFilter ? ` (${economyFilter})` : ''}`
                           : 'Recently Updated Systems'
                     : debouncedQuery
                       ? `Factions matching "${debouncedQuery}"`

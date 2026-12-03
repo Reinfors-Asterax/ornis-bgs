@@ -223,7 +223,7 @@ export function SystemInspector({
 
   async function copyShareLink() {
     try {
-      await navigator.clipboard.writeText(`${window.location.origin}/#system/${address}`);
+      await navigator.clipboard.writeText(`${window.location.origin}/system/${address}`);
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 1500);
     } catch {
@@ -505,6 +505,21 @@ export function SystemInspector({
                               title="Native faction — cannot retreat from this system"
                             >
                               Native
+                            </span>
+                          ) : null}
+                          {Number(fac.influence) >= 0.7 ? (
+                            <span
+                              className="state-pill state-ok"
+                              title="Approaching 75% Expansion threshold"
+                            >
+                              Expansion Watch
+                            </span>
+                          ) : !fac.is_native && Number(fac.influence) > 0 && Number(fac.influence) <= 0.05 ? (
+                            <span
+                              className="state-pill state-danger"
+                              title="Low influence — at risk of Retreat"
+                            >
+                              Retreat Risk
                             </span>
                           ) : null}
                         </div>

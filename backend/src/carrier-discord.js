@@ -153,7 +153,7 @@ export function buildCarrierStatusEmbed(carrier, origin) {
   const footerText = carrier.commander ? `CMDR ${carrier.commander}` : 'Ornis Fleet Carrier';
   const embed = {
     title: `Fleet Carrier Status — ${titleParts.join(' · ')}`,
-    url: `${origin}/api/carriers/${encodeURIComponent(carrier.callsign)}`,
+    url: `${origin}/carrier/${encodeURIComponent(carrier.callsign)}`,
     color: 0xe68a2e,
     fields,
     footer: { text: footerText },
@@ -198,7 +198,7 @@ export function buildCarrierJumpEmbed(carrier, origin, kind = 'scheduled') {
     return {
       title: `Carrier Arrived — ${label}`,
       description: desc,
-      url: `${origin}/api/carriers/${encodeURIComponent(carrier.callsign)}`,
+      url: `${origin}/carrier/${encodeURIComponent(carrier.callsign)}`,
       color: 0x22c55e,
       fields,
       ...imageField,
@@ -223,7 +223,7 @@ export function buildCarrierJumpEmbed(carrier, origin, kind = 'scheduled') {
       description: carrier.jump_destination
         ? `Carrier jump to **${carrier.jump_destination}** has been cancelled.`
         : 'Scheduled carrier jump has been cancelled.',
-      url: `${origin}/api/carriers/${encodeURIComponent(carrier.callsign)}`,
+      url: `${origin}/carrier/${encodeURIComponent(carrier.callsign)}`,
       color: 0xd9534f,
       fields,
       ...imageField,
@@ -277,7 +277,7 @@ export function buildCarrierJumpEmbed(carrier, origin, kind = 'scheduled') {
   }
   return {
     title: `Frame Shift Drive Charging — ${label}`,
-    url: `${origin}/api/carriers/${encodeURIComponent(carrier.callsign)}`,
+    url: `${origin}/carrier/${encodeURIComponent(carrier.callsign)}`,
     color: 0x3b82f6,
     fields,
     ...imageField,

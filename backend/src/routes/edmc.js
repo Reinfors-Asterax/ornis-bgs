@@ -341,21 +341,58 @@ router.post('/api/edmc/sync', async (req, res) => {
       }
     }
 
-    if (event === 'CarrierStats' && Array.isArray(entry.Crew)) {
-      const svcs = [];
-      for (const member of entry.Crew) {
-        if (!member || member.Activated !== true) continue;
-        const roleKey = String(member.CrewRole ?? '').toLowerCase();
-        const mapped = EDMC_CREW_SERVICE_MAP[roleKey];
-        if (mapped) svcs.push(mapped);
+    if (event === 'CarrierStats') {
+      if (Array.isArray(entry.Crew)) {
+        const svcs = [];
+        for (const member of entry.Crew) {
+          if (!member || member.Activated !== true) continue;
+          const roleKey = String(member.CrewRole ?? '').toLowerCase();
+          const mapped = EDMC_CREW_SERVICE_MAP[roleKey];
+          if (mapped) svcs.push(mapped);
+        }
+        syncedServices = [...new Set(svcs)];
       }
-      syncedServices = [...new Set(svcs)];
-      await pool.query(
-        `INSERT INTO carrier_eddn_meta (market_id, services)
-         VALUES (?, ?)
-         ON DUPLICATE KEY UPDATE services = VALUES(services), updated_at = UTC_TIMESTAMP(3)`,
-        [marketId, JSON.stringify(syncedServices)]
-      );
+      const fuelLevel =
+        typeof entry.FuelLevel === 'number' && Number.isFinite(entry.FuelLevel)
+          ? Math.min(1000, Math.max(0, Math.round(entry.FuelLevel)))
+          : null;
+      const jumpRangeCurr =
+        typeof entry.JumpRangeCurr === 'number' && Number.isFinite(entry.JumpRangeCurr)
+          ? Math.max(0, Number(entry.JumpRangeCurr.toFixed(2)))
+          : null;
+      const spaceUsage = entry.SpaceUsage && typeof entry.SpaceUsage === 'object' ? entry.SpaceUsage : null;
+      const cargoUsed =
+        spaceUsage && typeof spaceUsage.Cargo === 'number' && Number.isFinite(spaceUsage.Cargo)
+          ? Math.max(0, Math.round(spaceUsage.Cargo))
+          : null;
+      const cargoCapacity =
+        spaceUsage && typeof spaceUsage.TotalCapacity === 'number' && Number.isFinite(spaceUsage.TotalCapacity)
+          ? Math.max(0, Math.round(spaceUsage.TotalCapacity))
+          : spaceUsage
+            ? 25000
+            : null;
+
+      if (syncedServices !== null || fuelLevel !== null || jumpRangeCurr !== null || cargoUsed !== null) {
+        await pool.query(
+          `INSERT INTO carrier_eddn_meta (market_id, services, fuel_level, jump_range_curr, cargo_used, cargo_capacity)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE
+             services = COALESCE(VALUES(services), services),
+             fuel_level = COALESCE(VALUES(fuel_level), fuel_level),
+             jump_range_curr = COALESCE(VALUES(jump_range_curr), jump_range_curr),
+             cargo_used = COALESCE(VALUES(cargo_used), cargo_used),
+             cargo_capacity = COALESCE(VALUES(cargo_capacity), cargo_capacity),
+             updated_at = UTC_TIMESTAMP(3)`,
+          [
+            marketId,
+            syncedServices !== null ? JSON.stringify(syncedServices) : null,
+            fuelLevel,
+            jumpRangeCurr,
+            cargoUsed,
+            cargoCapacity,
+          ]
+        );
+      }
     }
 
     const previousJumpDest = jumpDestination;

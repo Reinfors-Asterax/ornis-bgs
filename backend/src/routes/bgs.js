@@ -50,6 +50,7 @@ router.get('/api/stats', async (_req, res) => {
 router.get('/api/systems', async (req, res) => {
   const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
   const state = typeof req.query.state === 'string' ? req.query.state.trim() : '';
+  const economy = typeof req.query.economy === 'string' ? req.query.economy.trim() : '';
   const near = typeof req.query.near === 'string' ? req.query.near.trim() : '';
   const sort = typeof req.query.sort === 'string' ? req.query.sort.trim() : '';
   const radius = Math.min(Math.max(Number(req.query.radius ?? 30) || 30, 1), 250);
@@ -57,7 +58,7 @@ router.get('/api/systems', async (req, res) => {
 
   const cacheKey =
     offset === 0
-      ? `systems:${q.toLowerCase()}:${state}:${near.toLowerCase()}:${radius}:${sort || (q ? 'name' : 'updated')}:${limit}`
+      ? `systems:${q.toLowerCase()}:${state}:${economy.toLowerCase()}:${near.toLowerCase()}:${radius}:${sort || (q ? 'name' : 'updated')}:${limit}`
       : null;
   if (cacheKey) {
     const cached = getCached(cacheKey);
@@ -126,6 +127,11 @@ router.get('/api/systems', async (req, res) => {
       params.push(state);
     }
 
+    if (economy) {
+      where.push('s.economy LIKE ?');
+      params.push(`%${escapeLike(economy)}%`);
+    }
+
     if (origin) {
       where.push(
         's.x BETWEEN ? AND ? AND s.y BETWEEN ? AND ? AND s.z BETWEEN ? AND ?'
@@ -171,7 +177,7 @@ router.get('/api/systems', async (req, res) => {
         }
       : { data: rows, offset, limit, hasMore };
 
-    const isDefaultList = !q && !state && !near && offset === 0;
+    const isDefaultList = !q && !state && !economy && !near && offset === 0;
     if (cacheKey) setCached(cacheKey, payload, isDefaultList ? 30000 : 15000);
     setPublicCache(res, isDefaultList ? 20 : 10, isDefaultList ? 45 : 15);
     res.json(payload);

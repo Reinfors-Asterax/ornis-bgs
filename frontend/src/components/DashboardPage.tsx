@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   User,
+  Users,
   X,
 } from 'lucide-react';
 import type {
@@ -30,6 +31,7 @@ import { formatNumber, formatRelativeTime } from '../lib/format';
 import { DashboardAccountView } from './dashboard/DashboardAccountView';
 import { CarrierOverridesPanel } from './dashboard/CarrierOverridesPanel';
 import { CarrierPromotionsPanel } from './dashboard/CarrierPromotionsPanel';
+import { SquadronOpsView } from './dashboard/SquadronOpsView';
 
 interface DashboardPageProps {
   user: AuthUser | null;
@@ -40,7 +42,7 @@ interface DashboardPageProps {
   onAccountDeleted: () => void;
 }
 
-type DashView = 'carriers' | 'account';
+type DashView = 'carriers' | 'squadron' | 'account';
 type RightPanelTab = 'overrides' | 'promotions';
 
 const SERVICE_LABELS: Record<string, string> = {
@@ -561,7 +563,7 @@ export function DashboardPage({
         <div className="dash-header-actions">
           <div
             className="dash-seg-tabs"
-            style={{ gridTemplateColumns: '1fr 1fr', minInlineSize: '210px' }}
+            style={{ gridTemplateColumns: '1fr 1fr 1fr', minInlineSize: '330px' }}
             role="tablist"
             aria-label="Dashboard view"
           >
@@ -574,6 +576,19 @@ export function DashboardPage({
             >
               <Package size={13} aria-hidden="true" />
               <span>Carriers</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={dashView === 'squadron'}
+              className={dashView === 'squadron' ? 'dash-seg-tab active' : 'dash-seg-tab'}
+              onClick={() => {
+                setDashView('squadron');
+                setAddOpen(false);
+              }}
+            >
+              <Users size={13} aria-hidden="true" />
+              <span>Squadron Ops</span>
             </button>
             <button
               type="button"
@@ -620,7 +635,9 @@ export function DashboardPage({
         </div>
       </header>
 
-      {dashView === 'account' ? (
+      {dashView === 'squadron' ? (
+        <SquadronOpsView user={user} />
+      ) : dashView === 'account' ? (
         <DashboardAccountView
           user={user}
           carrierCount={carriers.length}
@@ -840,6 +857,15 @@ export function DashboardPage({
                 </div>
 
                 <div style={{ display: 'inline-flex', gap: '6px' }}>
+                  <a
+                    href={`/carrier/${encodeURIComponent(activeCarrier.callsign)}`}
+                    className="btn btn-sm"
+                    style={{ textDecoration: 'none' }}
+                    title="Open shareable public Fleet Carrier page"
+                  >
+                    <ExternalLink size={13} aria-hidden="true" />
+                    <span>Public Page</span>
+                  </a>
                   <button
                     type="button"
                     className="btn btn-sm"
@@ -848,16 +874,6 @@ export function DashboardPage({
                     {copiedApi ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
                     <span>{copiedApi ? 'Copied' : 'API'}</span>
                   </button>
-                  <a
-                    href={`/api/carriers/${encodeURIComponent(activeCarrier.callsign)}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="btn btn-sm"
-                    style={{ textDecoration: 'none' }}
-                    title="Open live carrier JSON"
-                  >
-                    <ExternalLink size={13} aria-hidden="true" />
-                  </a>
                 </div>
               </div>
 
@@ -891,6 +907,26 @@ export function DashboardPage({
                 <div className="dash-telemetry-item">
                   <span className="dash-telemetry-label">Market Orders</span>
                   <span className="dash-telemetry-val mono">{activeCarrier.market_items}</span>
+                </div>
+                <div className="dash-telemetry-item">
+                  <span className="dash-telemetry-label">Tritium Fuel</span>
+                  <span className="dash-telemetry-val mono">
+                    {activeCarrier.telemetry?.fuel_level !== null &&
+                    activeCarrier.telemetry?.fuel_level !== undefined
+                      ? `${formatNumber(activeCarrier.telemetry.fuel_level)} / 1,000 t`
+                      : '—'}
+                  </span>
+                </div>
+                <div className="dash-telemetry-item">
+                  <span className="dash-telemetry-label">Cargo Used</span>
+                  <span className="dash-telemetry-val mono">
+                    {activeCarrier.telemetry?.cargo_used !== null &&
+                    activeCarrier.telemetry?.cargo_used !== undefined
+                      ? `${formatNumber(activeCarrier.telemetry.cargo_used)} / ${formatNumber(
+                          activeCarrier.telemetry.cargo_capacity ?? 25000
+                        )} t`
+                      : '—'}
+                  </span>
                 </div>
                 <div className="dash-telemetry-item">
                   <span className="dash-telemetry-label">Last EDDN Ping</span>

@@ -137,6 +137,7 @@ export function AuthModal({
     return () => {
       observer?.disconnect();
       window.clearInterval(poll);
+      script.remove();
     };
   }, [open, mode, issuedKey, widgetKey, config.asterlythBaseUrl]);
 

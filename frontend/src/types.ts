@@ -144,6 +144,14 @@ export interface TradeRoute {
   sell: TradeRouteLeg;
 }
 
+export interface TradeLoop {
+  hop_ly: number;
+  total_profit_per_ton: number;
+  total_profit: number;
+  leg1: TradeRoute;
+  leg2: TradeRoute;
+}
+
 export interface HistoryPoint {
   faction_id?: number;
   system_address?: string;
@@ -339,6 +347,35 @@ export interface EdmcTokenStatus {
   created_at?: string | null;
 }
 
+export interface CarrierTelemetry {
+  fuel_level: number | null;
+  jump_range_curr: number | null;
+  cargo_used: number | null;
+  cargo_capacity: number | null;
+}
+
+export interface CarrierPublicDetail {
+  carrier: {
+    market_id: string;
+    name: string;
+    station_type: string;
+    system_address: string;
+    system_name: string;
+    x: number;
+    y: number;
+    z: number;
+    distance_ls: number | null;
+    max_pad_size: string;
+    services: string[];
+    telemetry: CarrierTelemetry | null;
+    verified: boolean;
+    updated_at: string;
+  };
+  settings: CarrierSettings | null;
+  market: StationMarketItem[];
+  promotions: CarrierPromotion[];
+}
+
 export interface DashboardCarrier {
   market_id: string;
   callsign: string;
@@ -355,5 +392,80 @@ export interface DashboardCarrier {
   active_promotions: number;
   eddn_updated_at: string | null;
   eddn_services: string[];
+  telemetry?: CarrierTelemetry | null;
   settings: CarrierSettings;
+}
+
+export type SquadronPermission =
+  | 'manage_webhook'
+  | 'manage_bio'
+  | 'manage_avatar'
+  | 'kick_members'
+  | 'rotate_invite'
+  | 'manage_ranks'
+  | 'manage_ops';
+
+export interface SquadronRank {
+  id: number;
+  name: string;
+  priority: number;
+  permissions: SquadronPermission[];
+}
+
+export interface SquadronMember {
+  user_id: number;
+  username: string;
+  rank_id: number | null;
+  rank_name: string | null;
+  is_leader: boolean;
+  joined_at: string;
+}
+
+export type SquadronOpObjective =
+  | 'influence'
+  | 'conflict'
+  | 'expansion'
+  | 'retreat'
+  | 'trade'
+  | 'defense';
+
+export type SquadronOpPriority = 'critical' | 'high' | 'normal' | 'low';
+export type SquadronOpStatus = 'active' | 'completed' | 'archived';
+
+export interface SquadronBgsOp {
+  id: number;
+  title: string;
+  system_name: string;
+  faction_name: string;
+  objective_type: SquadronOpObjective;
+  priority: SquadronOpPriority;
+  notes: string;
+  status: SquadronOpStatus;
+  created_by_user_id: number | null;
+  created_by_username: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SquadronInfo {
+  id: number;
+  name: string;
+  tag: string;
+  bio: string;
+  avatar_url: string;
+  has_webhook: boolean;
+  discord_webhook_url?: string;
+  invite_token: string;
+  leader_user_id: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SquadronMeResponse {
+  squadron: SquadronInfo | null;
+  ranks?: SquadronRank[];
+  members?: SquadronMember[];
+  ops?: SquadronBgsOp[];
+  myPermissions?: SquadronPermission[];
+  isLeader?: boolean;
 }
