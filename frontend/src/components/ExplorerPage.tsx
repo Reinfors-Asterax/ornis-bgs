@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Clock,
   Compass,
   Globe,
@@ -163,6 +164,7 @@ export function ExplorerPage({
   const [factionResults, setFactionResults] = useState<FactionSummary[]>([]);
   const [conflicts, setConflicts] = useState<Conflict[]>([]);
   const [massacreHubs, setMassacreHubs] = useState<MassacreHub[]>([]);
+  const [selectedMassacreTargetAddr, setSelectedMassacreTargetAddr] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(initialSystems.length >= 24);
   const [loadingMore, setLoadingMore] = useState(false);
   const [resultsOpen, setResultsOpen] = useState(false);
@@ -505,8 +507,9 @@ export function ExplorerPage({
           const params = new URLSearchParams({
             near: ref,
             radius: radiusLy || '50',
-            limit: '20',
+            limit: '40',
           });
+          setSelectedMassacreTargetAddr(null);
           const res = await fetch(`/api/systems/massacre?${params.toString()}`, {
             signal: controller.signal,
           });
@@ -626,6 +629,66 @@ export function ExplorerPage({
       }
     }
   }
+
+  const groupedMassacreTargets = useMemo(() => {
+    const groups = new Map<
+      string,
+      {
+        target: MassacreHub['target_system'];
+        hubs: MassacreHub[];
+        totalFactions: number;
+        bestPurity: number;
+      }
+    >();
+    for (const hub of massacreHubs) {
+      const key = hub.target_system.system_address;
+      const existing = groups.get(key);
+      if (existing) {
+        existing.hubs.push(hub);
+        existing.totalFactions += hub.faction_count;
+        if (
+          hub.anarchy_targets_10ly !== undefined &&
+          hub.anarchy_targets_10ly < existing.bestPurity
+        ) {
+          existing.bestPurity = hub.anarchy_targets_10ly;
+        }
+      } else {
+        groups.set(key, {
+          target: hub.target_system,
+          hubs: [hub],
+          totalFactions: hub.faction_count,
+          bestPurity: hub.anarchy_targets_10ly ?? 99,
+        });
+      }
+    }
+    const list = [...groups.values()];
+    for (const g of list) {
+      g.hubs.sort(
+        (a, b) =>
+          (a.anarchy_targets_10ly ?? 99) - (b.anarchy_targets_10ly ?? 99) ||
+          b.faction_count - a.faction_count ||
+          a.target_system.distance_ly - b.target_system.distance_ly
+      );
+    }
+    list.sort(
+      (a, b) =>
+        Number(b.target.name === nearOriginName) - Number(a.target.name === nearOriginName) ||
+        a.bestPurity - b.bestPurity ||
+        b.hubs.length - a.hubs.length ||
+        b.totalFactions - a.totalFactions
+    );
+    return list;
+  }, [massacreHubs, nearOriginName]);
+
+  const activeMassacreGroup = useMemo(
+    () =>
+      selectedMassacreTargetAddr
+        ? (groupedMassacreTargets.find(
+            (g) => g.target.system_address === selectedMassacreTargetAddr
+          ) ?? null)
+        : null,
+    [groupedMassacreTargets, selectedMassacreTargetAddr]
+  );
 
   const hasDetailOpen = Boolean(selectedSystem || selectedFaction);
   const showSearchResults =
@@ -1100,118 +1163,229 @@ export function ExplorerPage({
             onSelectSystem={(addr) => navigateToSystem(addr, true)}
           />
         ) : mode === 'massacre' ? (
-          <div className="inspector-card">
-            <div className="explorer-dir-head" style={{ marginBlockEnd: '12px' }}>
-              <div>
-                <h2 className="explorer-dir-title">
-                  Massacre Stacking Hubs near {nearOriginName || 'Sol'}
-                </h2>
-                <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.82rem', lineHeight: 1.45 }}>
-                  1. Take pirate massacre missions from different factions at the{' '}
-                  <strong>Mission Hub</strong> → 2. Hunt the listed pirate faction in the{' '}
-                  <strong>Target System</strong> (1 kill counts toward every faction&apos;s
-                  mission).
+          activeMassacreGroup ? (
+            <div className="inspector-stack">
+              <div className="entity-banner">
+                <div style={{ marginBlockEnd: '10px' }}>
+                  <button
+                    type="button"
+                    className="banner-btn"
+                    onClick={() => setSelectedMassacreTargetAddr(null)}
+                  >
+                    <ArrowLeft size={14} strokeWidth={1.75} aria-hidden="true" />
+                    <span>Back to Massacre Targets</span>
+                  </button>
+                </div>
+
+                <div className="inspector-hero-top">
+                  <div>
+                    <div
+                      className="muted mono"
+                      style={{ fontSize: '0.72rem', letterSpacing: '0.05em', marginBlockEnd: '4px' }}
+                    >
+                      HUNT PIRATES IN
+                    </div>
+                    <div className="inspector-title-row">
+                      <h1 className="entity-banner-title">{activeMassacreGroup.target.name}</h1>
+                      {activeMassacreGroup.target.is_native_pirate ? (
+                        <span className="state-pill state-ok">
+                          Native Pirate — Cannot Retreat
+                        </span>
+                      ) : (
+                        <span className="banner-badge">Non-Native Pirate</span>
+                      )}
+                    </div>
+                    <div className="entity-banner-meta">
+                      <span>Target Pirate Faction:</span>
+                      <strong style={{ color: 'var(--text)' }}>
+                        {activeMassacreGroup.target.pirate_faction || 'Anarchy Minor Faction'}
+                      </strong>
+                    </div>
+                  </div>
+
+                  <div className="inspector-actions">
+                    <button
+                      type="button"
+                      className="banner-btn banner-btn-accent"
+                      onClick={() =>
+                        navigateToSystem(activeMassacreGroup.target.system_address, false)
+                      }
+                    >
+                      <Compass size={14} aria-hidden="true" />
+                      <span>Inspect {activeMassacreGroup.target.name}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="entity-banner-stats">
+                  <div>
+                    <span className="banner-stat-label">Source Hub Systems</span>
+                    <span className="banner-stat-val num">
+                      {activeMassacreGroup.hubs.length}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="banner-stat-label">Combined Mission Factions</span>
+                    <span className="banner-stat-val num">
+                      {activeMassacreGroup.totalFactions}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="banner-stat-label">Best Hub Purity</span>
+                    <span className="banner-stat-val">
+                      {activeMassacreGroup.bestPurity === 1
+                        ? 'Pure 1-Target'
+                        : `${activeMassacreGroup.bestPurity} targets / 10 Ly`}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="inspector-card" style={{ padding: '14px 16px' }}>
+                <strong style={{ fontSize: '0.9rem' }}>How to Run This Massacre Stack</strong>
+                <p className="muted" style={{ margin: '6px 0 0', fontSize: '0.84rem', lineHeight: 1.5 }}>
+                  1. Dock at any of the <strong>Source Systems</strong> below and accept pirate
+                  massacre missions targeting{' '}
+                  <strong>
+                    {activeMassacreGroup.target.pirate_faction || 'the Anarchy faction'}
+                  </strong>{' '}
+                  (1 mission per faction stacks; multiple missions from the same faction do not).{' '}
+                  <br />
+                  2. Jump into <strong>{activeMassacreGroup.target.name}</strong> and hunt wanted{' '}
+                  <strong>
+                    {activeMassacreGroup.target.pirate_faction || 'pirate'}
+                  </strong>{' '}
+                  ships at Resource Extraction Sites (High/HazRES), Compromised Nav Beacons, or
+                  Mission Signal Sources. Every kill counts toward all stacked factions at once.
                 </p>
+              </div>
+
+              <div className="inspector-card" style={{ padding: 0, overflow: 'hidden' }}>
+                <div className="table-wrapper" style={{ border: 'none', borderRadius: 0 }}>
+                  <table className="nearby-table spacious-table">
+                    <caption>
+                      Source Systems Issuing Missions for {activeMassacreGroup.target.name} (
+                      {activeMassacreGroup.hubs.length})
+                    </caption>
+                    <thead>
+                      <tr>
+                        <th>Source System (Take Missions Here)</th>
+                        <th>Distance to {activeMassacreGroup.target.name}</th>
+                        <th>Mission Factions</th>
+                        <th>Board Purity</th>
+                        <th>Security</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {activeMassacreGroup.hubs.map((hub) => (
+                        <tr key={hub.system_address}>
+                          <th>
+                            <button
+                              type="button"
+                              className="link-btn"
+                              style={{ fontWeight: 700, color: 'var(--text)' }}
+                              onClick={() => navigateToSystem(hub.system_address, false)}
+                            >
+                              {hub.name}
+                            </button>
+                            {hub.controlling_faction ? (
+                              <div className="muted" style={{ fontSize: '0.74rem', fontWeight: 400 }}>
+                                Controller: {hub.controlling_faction}
+                              </div>
+                            ) : null}
+                          </th>
+                          <td className="mono">{hub.target_system.distance_ly} Ly</td>
+                          <td>
+                            <span className="state-pill state-ok mono">
+                              {hub.faction_count} factions
+                            </span>
+                          </td>
+                          <td>
+                            {hub.anarchy_targets_10ly === 1 ? (
+                              <span className="state-pill state-ok">Pure 1-Target</span>
+                            ) : (
+                              <span
+                                className="state-pill state-neutral"
+                                title="Other Anarchy-faction systems also sit within 10 Ly"
+                              >
+                                {hub.anarchy_targets_10ly} targets in 10 Ly
+                              </span>
+                            )}
+                          </td>
+                          <td>{formatEdToken(hub.security) || '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
-            {searching ? (
-              <div className="skeleton-stack">
-                <div className="skeleton-line" />
-                <div className="skeleton-line" />
+          ) : (
+            <div className="inspector-card">
+              <div className="explorer-dir-head" style={{ marginBlockEnd: '12px' }}>
+                <div>
+                  <h2 className="explorer-dir-title">
+                    Pirate Massacre Targets near {nearOriginName || 'Sol'}
+                  </h2>
+                  <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.82rem', lineHeight: 1.45 }}>
+                    Merged by pirate hunting system. Click any target card to see all source hub
+                    systems, mission-stacking factions, and hunting details.
+                  </p>
+                </div>
               </div>
-            ) : massacreHubs.length === 0 ? (
-              <div className="detail-empty" style={{ minBlockSize: '220px' }}>
-                <Swords size={26} strokeWidth={1.5} aria-hidden="true" />
-                <p style={{ margin: 0 }}>
-                  No massacre stacking hubs found within {radiusLy || 50} Ly.
-                </p>
-              </div>
-            ) : (
-              <div className="table-wrapper" style={{ border: 'none', borderRadius: 0 }}>
-                <table className="nearby-table spacious-table">
-                  <thead>
-                    <tr>
-                      <th>Take Missions From (Hub)</th>
-                      <th>→ Hunt In (Target)</th>
-                      <th>Pirate Faction</th>
-                      <th>Stack</th>
-                      <th>Mission Board</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {massacreHubs.map((hub) => (
-                      <tr key={hub.system_address}>
-                        <th>
-                          <button
-                            type="button"
-                            className="link-btn"
-                            style={{ fontWeight: 700, color: 'var(--text)' }}
-                            onClick={() => navigateToSystem(hub.system_address, false)}
-                          >
-                            {hub.name}
-                          </button>
-                          <div className="muted" style={{ fontSize: '0.74rem', fontWeight: 400 }}>
-                            {formatEdToken(hub.security) || '—'} security
-                          </div>
-                        </th>
-                        <td>
-                          <button
-                            type="button"
-                            className="link-btn"
-                            style={{ fontWeight: 600 }}
-                            onClick={() =>
-                              navigateToSystem(hub.target_system.system_address, false)
-                            }
-                          >
-                            {hub.target_system.name}
-                          </button>{' '}
-                          <span className="mono muted" style={{ fontSize: '0.78rem' }}>
-                            ({hub.target_system.distance_ly} Ly)
+              {searching ? (
+                <div className="skeleton-stack">
+                  <div className="skeleton-line" />
+                  <div className="skeleton-line" />
+                </div>
+              ) : groupedMassacreTargets.length === 0 ? (
+                <div className="detail-empty" style={{ minBlockSize: '220px' }}>
+                  <Swords size={26} strokeWidth={1.5} aria-hidden="true" />
+                  <p style={{ margin: 0 }}>
+                    No massacre stacking targets found within {radiusLy || 50} Ly.
+                  </p>
+                </div>
+              ) : (
+                <div className="explorer-dir-grid">
+                  {groupedMassacreTargets.map((group) => (
+                    <button
+                      key={group.target.system_address}
+                      type="button"
+                      className="explorer-dir-card"
+                      style={{ textAlign: 'left', gap: '8px' }}
+                      onClick={() => setSelectedMassacreTargetAddr(group.target.system_address)}
+                    >
+                      <div className="explorer-dir-card-top">
+                        <strong className="explorer-dir-card-name">{group.target.name}</strong>
+                        {group.target.is_native_pirate ? (
+                          <span className="state-pill state-ok" style={{ whiteSpace: 'nowrap' }}>
+                            Native Pirate
                           </span>
-                        </td>
-                        <td>
-                          <span>{hub.target_system.pirate_faction || 'Anarchy Pirates'}</span>
-                          {hub.target_system.is_native_pirate ? (
-                            <span
-                              className="state-pill state-ok"
-                              style={{ marginInlineStart: '6px', whiteSpace: 'nowrap' }}
-                            >
-                              Native
-                            </span>
-                          ) : null}
-                        </td>
-                        <td>
-                          <span
-                            className="state-pill state-ok mono"
-                            style={{ whiteSpace: 'nowrap' }}
-                          >
-                            {hub.faction_count} factions
+                        ) : null}
+                      </div>
+                      <div className="explorer-dir-card-faction">
+                        Pirates:{' '}
+                        <strong>{group.target.pirate_faction || 'Anarchy Pirates'}</strong>
+                      </div>
+                      <div className="explorer-dir-card-meta muted">
+                        <span className="mono">
+                          {group.hubs.length} source {group.hubs.length === 1 ? 'hub' : 'hubs'} ·{' '}
+                          {group.totalFactions} factions
+                        </span>
+                        {group.bestPurity === 1 ? (
+                          <span className="state-pill state-ok">Pure 1-Target</span>
+                        ) : (
+                          <span className="state-pill state-neutral">
+                            Best {group.bestPurity} targets
                           </span>
-                        </td>
-                        <td>
-                          {hub.anarchy_targets_10ly === 1 ? (
-                            <span className="state-pill state-ok" style={{ whiteSpace: 'nowrap' }}>
-                              Pure 1-Target
-                            </span>
-                          ) : hub.anarchy_targets_10ly ? (
-                            <span
-                              className="state-pill state-neutral"
-                              style={{ whiteSpace: 'nowrap' }}
-                              title="Other Anarchy systems exist within 10 Ly, so mission boards may split targets"
-                            >
-                              {hub.anarchy_targets_10ly} targets in 10 Ly
-                            </span>
-                          ) : (
-                            '—'
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
+                        )}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )
         ) : mode === 'conflicts' ? (
           <div className="inspector-card">
             {searching && conflicts.length === 0 ? (
