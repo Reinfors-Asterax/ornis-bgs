@@ -310,6 +310,7 @@ CREATE TABLE IF NOT EXISTS squadrons (
   bio VARCHAR(500) DEFAULT '',
   avatar_url VARCHAR(500) DEFAULT '',
   discord_webhook_url VARCHAR(255) DEFAULT '',
+  discord_tick_digest TINYINT(1) NOT NULL DEFAULT 1,
   invite_token VARCHAR(12) NOT NULL,
   leader_user_id INT UNSIGNED NOT NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),

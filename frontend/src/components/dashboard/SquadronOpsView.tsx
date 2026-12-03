@@ -156,6 +156,8 @@ export function SquadronOpsView({ user }: SquadronOpsViewProps) {
   const [draftBio, setDraftBio] = useState('');
   const [draftAvatar, setDraftAvatar] = useState('');
   const [draftWebhook, setDraftWebhook] = useState('');
+  const [draftTickDigest, setDraftTickDigest] = useState(true);
+  const [sendingDigest, setSendingDigest] = useState(false);
   const [settingsBusy, setSettingsBusy] = useState<string | null>(null);
 
   const syncDraftsFromSnapshot = useCallback((snapshot: SquadronMeResponse) => {
@@ -164,6 +166,7 @@ export function SquadronOpsView({ user }: SquadronOpsViewProps) {
     setDraftTag(snapshot.squadron.tag);
     setDraftBio(snapshot.squadron.bio);
     setDraftAvatar(snapshot.squadron.avatar_url);
+    setDraftTickDigest(Boolean(snapshot.squadron.discord_tick_digest));
     if (snapshot.squadron.discord_webhook_url !== undefined) {
       setDraftWebhook(snapshot.squadron.discord_webhook_url);
     }
@@ -710,6 +713,32 @@ export function SquadronOpsView({ user }: SquadronOpsViewProps) {
       setFeedback({ tone: 'ok', text: kind === 'faction' ? 'Faction unpinned.' : 'System unpinned.' });
     } catch (err) {
       setFeedback({ tone: 'err', text: (err as Error).message });
+    }
+  }
+
+  async function sendTickDigest() {
+    setSendingDigest(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/squadrons/me/discord/tick-report', {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        pinnedCount?: number;
+        alertCount?: number;
+        error?: string;
+      };
+      if (!res.ok) throw new Error(json.error || 'Failed to send tick report');
+      setFeedback({
+        tone: 'ok',
+        text: `Combined BGS Tick Report sent (${json.pinnedCount ?? 0} pinned targets, ${json.alertCount ?? 0} alerts).`,
+      });
+    } catch (err) {
+      setFeedback({ tone: 'err', text: (err as Error).message });
+    } finally {
+      setSendingDigest(false);
     }
   }
 
@@ -1553,7 +1582,28 @@ export function SquadronOpsView({ user }: SquadronOpsViewProps) {
           ) : null}
 
           <section className="dash-panel" style={{ gap: '12px' }}>
-            <h3 style={{ margin: 0, fontSize: '0.96rem' }}>Pinned BGS Watchlist</h3>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '8px',
+                flexWrap: 'wrap',
+              }}
+            >
+              <h3 style={{ margin: 0, fontSize: '0.96rem' }}>Pinned BGS Watchlist</h3>
+              {(can('manage_ops') || can('manage_webhook')) && sq.has_webhook && totalPins > 0 ? (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={sendingDigest}
+                  onClick={() => void sendTickDigest()}
+                >
+                  <Send size={12} aria-hidden="true" />
+                  <span>{sendingDigest ? 'Sending...' : 'Send Tick Report'}</span>
+                </button>
+              ) : null}
+            </div>
             {totalPins === 0 ? (
               <p className="muted" style={{ margin: 0, fontSize: '0.84rem' }}>
                 No factions or systems pinned yet. Search on the left to pin your squadron&apos;s
@@ -2266,6 +2316,24 @@ export function SquadronOpsView({ user }: SquadronOpsViewProps) {
                     onChange={(e) => setDraftWebhook(e.target.value)}
                   />
                 </label>
+                <label
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    fontSize: '0.82rem',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={draftTickDigest}
+                    onChange={(e) => setDraftTickDigest(e.target.checked)}
+                  />
+                  <span>
+                    Auto-send Combined BGS Tick Report after each daily Galaxy Tick
+                  </span>
+                </label>
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                   <button
                     type="button"
@@ -2274,8 +2342,11 @@ export function SquadronOpsView({ user }: SquadronOpsViewProps) {
                     onClick={() =>
                       void patchSquadronSettings(
                         'webhook',
-                        { discord_webhook_url: draftWebhook },
-                        'Discord webhook updated.'
+                        {
+                          discord_webhook_url: draftWebhook,
+                          discord_tick_digest: draftTickDigest,
+                        },
+                        'Discord webhook settings updated.'
                       )
                     }
                   >

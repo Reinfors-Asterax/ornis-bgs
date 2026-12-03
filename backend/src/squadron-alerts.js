@@ -532,3 +532,147 @@ export function buildPinnedFactionAlertEmbed(squadron, pin, evaluation, origin) 
   }
   return embed;
 }
+
+function truncateField(text, max = 1000) {
+  if (!text) return '—';
+  return text.length > max ? `${text.slice(0, max - 3)}...` : text;
+}
+
+export async function buildSquadronTickDigestEmbed(squadron, origin, tickDate = null) {
+  const [[facPins], [sysPins]] = await Promise.all([
+    pool.query(
+      `SELECT * FROM squadron_pinned_factions WHERE squadron_id = ? ORDER BY faction_name ASC LIMIT 25`,
+      [squadron.id]
+    ),
+    pool.query(
+      `SELECT * FROM squadron_pinned_systems WHERE squadron_id = ? ORDER BY system_name ASC LIMIT 25`,
+      [squadron.id]
+    ),
+  ]);
+
+  const [facEvals, sysEvals] = await Promise.all([
+    Promise.all(facPins.map((pin) => evaluateFactionBgsAlerts(pin.faction_id, pin))),
+    Promise.all(
+      sysPins.map((pin) => evaluateSystemBgsAlerts(pin.system_address, pin.watched_faction, pin))
+    ),
+  ]);
+
+  const validFacs = facEvals.filter(Boolean);
+  const validSys = sysEvals.filter(Boolean);
+  const pinnedCount = validFacs.length + validSys.length;
+
+  let alertCount = 0;
+  let hasCritical = false;
+  const fields = [];
+
+  for (let i = 0; i < facPins.length; i += 1) {
+    const evalRes = facEvals[i];
+    if (!evalRes) continue;
+    alertCount += evalRes.alerts.length;
+    if (evalRes.alerts.some((a) => a.severity === 'critical')) hasCritical = true;
+
+    const lines = evalRes.topSystems.slice(0, 6).map((s) => {
+      const pct = ((Number(s.influence) || 0) * 100).toFixed(1);
+      const st = s.state && s.state !== 'None' ? ` (${s.state})` : '';
+      return `• **${s.system_name}**: ${pct}%${st}`;
+    });
+    if (evalRes.alerts.length > 0) {
+      lines.push(...evalRes.alerts.slice(0, 4).map((a) => `⚠ **${a.kind.toUpperCase()}**: ${a.summary}`));
+    }
+    fields.push({
+      name: `Faction · ${evalRes.faction.name} (${evalRes.systemCount} sys)`,
+      value: truncateField(lines.join('\n') || 'No presence data recorded.'),
+      inline: false,
+    });
+  }
+
+  for (let i = 0; i < sysPins.length; i += 1) {
+    const pin = sysPins[i];
+    const evalRes = sysEvals[i];
+    if (!evalRes) continue;
+    alertCount += evalRes.alerts.length;
+    if (evalRes.alerts.some((a) => a.severity === 'critical')) hasCritical = true;
+
+    const lines = evalRes.factions.slice(0, 6).map((f) => {
+      const pct = ((Number(f.influence) || 0) * 100).toFixed(1);
+      const st = f.state && f.state !== 'None' ? ` (${f.state})` : '';
+      return `• **${f.name}**: ${pct}%${st}`;
+    });
+    if (evalRes.alerts.length > 0) {
+      lines.push(...evalRes.alerts.slice(0, 4).map((a) => `⚠ **${a.kind.toUpperCase()}**: ${a.summary}`));
+    }
+    const headerSuffix = pin.watched_faction ? ` (${pin.watched_faction})` : '';
+    fields.push({
+      name: `System · ${evalRes.system.name}${headerSuffix}`,
+      value: truncateField(lines.join('\n') || 'No faction standings recorded.'),
+      inline: false,
+    });
+  }
+
+  const cappedFields =
+    fields.length > 24
+      ? [
+          ...fields.slice(0, 23),
+          {
+            name: 'Additional Pinned Targets',
+            value: `+${fields.length - 23} more pinned items available on the dashboard.`,
+            inline: false,
+          },
+        ]
+      : fields;
+
+  const tickLabel = tickDate
+    ? `Tick confirmed <t:${Math.floor(new Date(tickDate).getTime() / 1000)}:R> · `
+    : '';
+  const color = alertCount === 0 ? 0x22c55e : hasCritical ? 0xd9534f : 0xe68a2e;
+
+  const embed = {
+    title: `BGS Tick Report — ${squadron.tag ? `[${squadron.tag}] ` : ''}${squadron.name}`,
+    description: `${tickLabel}${validFacs.length} faction(s) · ${validSys.length} system(s) · ${alertCount} active alert(s)`,
+    url: `${origin}/dashboard`,
+    color,
+    fields: cappedFields,
+    footer: { text: 'Ornis Combined BGS Digest' },
+    timestamp: new Date().toISOString(),
+  };
+
+  if (isValidCarrierImageUrl(squadron.avatar_url)) {
+    embed.thumbnail = { url: squadron.avatar_url.trim() };
+  }
+
+  return { embed, pinnedCount, alertCount };
+}
+
+export async function dispatchSquadronTickDigest(squadron, origin, tickDate = null) {
+  if (!squadron?.discord_webhook_url) {
+    return { ok: false, error: 'No squadron Discord webhook is configured.' };
+  }
+  const { embed, pinnedCount, alertCount } = await buildSquadronTickDigestEmbed(
+    squadron,
+    origin,
+    tickDate
+  );
+  if (pinnedCount === 0) {
+    return { ok: false, error: 'Pin at least one faction or system before sending a tick report.' };
+  }
+  const sent = await sendSquadronDiscord(squadron.discord_webhook_url, squadron, embed);
+  if (!sent.ok) return sent;
+  return { ok: true, pinnedCount, alertCount };
+}
+
+export async function dispatchAllSquadronTickDigests(tickDate) {
+  try {
+    const [sqRows] = await pool.query(
+      `SELECT id, name, tag, avatar_url, discord_webhook_url
+         FROM squadrons
+        WHERE discord_webhook_url <> '' AND discord_tick_digest = 1`
+    );
+    if (!sqRows.length) return;
+    const origin = getPublicOrigin(null);
+    for (const sq of sqRows) {
+      await dispatchSquadronTickDigest(sq, origin, tickDate).catch(() => {});
+    }
+  } catch (err) {
+    console.warn('[SquadronAlerts] Failed dispatching tick digests:', err?.message);
+  }
+}

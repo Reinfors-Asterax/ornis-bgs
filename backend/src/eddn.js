@@ -3,7 +3,10 @@ import { promisify } from 'node:util';
 import * as zmq from 'zeromq';
 import { pool } from './db.js';
 import { confirmCarrierArrivalFromEddn } from './carrier-discord.js';
-import { checkSquadronPinnedAlerts } from './squadron-alerts.js';
+import {
+  checkSquadronPinnedAlerts,
+  dispatchAllSquadronTickDigests,
+} from './squadron-alerts.js';
 import { hasRetreatState, matchesSystemName } from './native-faction.js';
 
 const inflateAsync = promisify(zlib.inflate);
@@ -96,6 +99,8 @@ async function maybeRecordTick(conn, systemAddress, eventTime) {
     lastRecordedTickMs = earliestMs;
     recentShiftSystems.clear();
     console.log(`[EDDN] Confirmed daily tick at ${tickDate.toISOString()} (${TICK_QUORUM_COUNT}+ systems shifted)`);
+    // Wait 15m after tick confirmation so commanders jumping through pinned space update standings first
+    setTimeout(() => void dispatchAllSquadronTickDigests(tickDate), 15 * 60 * 1000);
   }
 }
 

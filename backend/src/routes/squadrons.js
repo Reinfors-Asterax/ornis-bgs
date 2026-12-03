@@ -10,6 +10,7 @@ import {
 import {
   buildPinnedFactionAlertEmbed,
   buildPinnedSystemAlertEmbed,
+  dispatchSquadronTickDigest,
   evaluateFactionBgsAlerts,
   evaluateSystemBgsAlerts,
   invalidatePinnedSystemsCache,
@@ -95,6 +96,7 @@ async function loadUserSquadronContext(userId) {
       bio: row.bio || '',
       avatar_url: row.avatar_url || '',
       discord_webhook_url: row.discord_webhook_url || '',
+      discord_tick_digest: Boolean(row.discord_tick_digest ?? 1),
       invite_token: row.invite_token,
       leader_user_id: row.leader_user_id,
       created_at: row.created_at,
@@ -241,6 +243,7 @@ async function fetchSquadronSnapshot(ctx) {
     bio: ctx.squadron.bio,
     avatar_url: ctx.squadron.avatar_url,
     has_webhook: Boolean(ctx.squadron.discord_webhook_url),
+    discord_tick_digest: Boolean(ctx.squadron.discord_tick_digest),
     ...(canManageWebhook ? { discord_webhook_url: ctx.squadron.discord_webhook_url } : {}),
     invite_token: ctx.squadron.invite_token,
     leader_user_id: ctx.squadron.leader_user_id,
@@ -529,6 +532,16 @@ router.patch('/api/squadrons/me', requireAuth, async (req, res) => {
       }
       updates.push('discord_webhook_url = ?');
       params.push(nextWebhook);
+    }
+
+    if (Object.hasOwn(body, 'discord_tick_digest')) {
+      if (!hasPerm(ctx, 'manage_webhook')) {
+        return res
+          .status(403)
+          .json({ error: 'Missing permission to manage the squadron Discord webhook.' });
+      }
+      updates.push('discord_tick_digest = ?');
+      params.push(body.discord_tick_digest ? 1 : 0);
     }
 
     if (updates.length > 0) {
@@ -910,6 +923,22 @@ router.delete('/api/squadrons/me/ops/:opId', requireAuth, async (req, res) => {
     );
     if (!del.affectedRows) return res.status(404).json({ error: 'Operation not found.' });
     res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/api/squadrons/me/discord/tick-report', requireAuth, async (req, res) => {
+  try {
+    const ctx = await loadUserSquadronContext(req.user.id);
+    if (!ctx) return res.status(404).json({ error: 'You are not in a squadron.' });
+    if (!hasPerm(ctx, 'manage_ops') && !hasPerm(ctx, 'manage_webhook')) {
+      return res.status(403).json({ error: 'Missing permission to send the BGS tick report.' });
+    }
+    const origin = getPublicOrigin(req);
+    const result = await dispatchSquadronTickDigest(ctx.squadron, origin, null);
+    if (!result.ok) return res.status(400).json({ error: result.error });
+    res.json(result);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

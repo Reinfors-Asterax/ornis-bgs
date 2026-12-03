@@ -120,7 +120,7 @@ async function isSchemaUpToDate() {
          (SELECT verified_via FROM carrier_claims LIMIT 0) _cc,
          (SELECT user_id FROM user_edmc_tokens LIMIT 0) _et,
          (SELECT id FROM carrier_recovery_challenges LIMIT 0) _rc,
-         (SELECT id FROM squadrons LIMIT 0) _sq,
+         (SELECT id, discord_tick_digest FROM squadrons LIMIT 0) _sq,
          (SELECT id FROM squadron_bgs_ops LIMIT 0) _sqo,
          (SELECT id FROM squadron_pinned_systems LIMIT 0) _sqp,
          (SELECT id FROM squadron_pinned_factions LIMIT 0) _sqpf
@@ -173,6 +173,7 @@ export async function initDatabase() {
     ensureColumn('carrier_eddn_meta', 'cargo_used', 'INT UNSIGNED DEFAULT NULL'),
     ensureColumn('carrier_eddn_meta', 'cargo_capacity', 'INT UNSIGNED DEFAULT NULL'),
     ensureColumn('carrier_claims', 'verified_via', "VARCHAR(16) NOT NULL DEFAULT 'legacy'"),
+    ensureColumn('squadrons', 'discord_tick_digest', 'TINYINT(1) NOT NULL DEFAULT 1'),
   ]);
   await Promise.all([
     ensureIndex('factions', 'idx_factions_sys_count', 'system_count'),

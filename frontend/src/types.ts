@@ -454,6 +454,7 @@ export interface SquadronInfo {
   bio: string;
   avatar_url: string;
   has_webhook: boolean;
+  discord_tick_digest: boolean;
   discord_webhook_url?: string;
   invite_token: string;
   leader_user_id: number;
