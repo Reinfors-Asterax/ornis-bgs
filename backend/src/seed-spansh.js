@@ -59,6 +59,7 @@ function parseArgs(argv) {
   --concurrency=N   Parallel DB imports (default 8; keep <= DB_POOL_LIMIT)
   --scanner=MODE    Stream splitter: line (default) | brace
   --force           Re-import systems even if the DB already has newer/equal data
+                    Skip reasons: unpopulated (pop 0), too old (outside --days), unchanged (DB already newer), invalid (missing name/coords/id/factions)
   --skip-markets    Skip commodity market prices
   --no-carriers     Skip Fleet Carriers`);
       process.exit(0);
@@ -171,7 +172,7 @@ async function warmCaches() {
   );
 }
 
-async function resolveFactions(conn, entries, eventTime) {
+async function resolveFactions(conn, entries, eventTime, stats) {
   const idByName = new Map();
   const missing = [];
 
@@ -217,6 +218,7 @@ async function resolveFactions(conn, entries, eventTime) {
       factionIdCache.set(String(r.name), id);
       idByName.set(String(r.name), id);
     }
+    if (stats) stats.newFactions += missing.length;
   }
 
   return idByName;
@@ -264,17 +266,32 @@ async function resolveCommodities(conn, items) {
 
 async function importSystem(sys, rawJson, opts, cutoffMs, stats) {
   const pop = Number(sys.population ?? 0);
-  if (!pop || pop <= 0) return false;
-  if (!sys.name || !sys.coords) return false;
+  if (!pop || pop <= 0) {
+    stats.skipped.unpopulated += 1;
+    return false;
+  }
+  if (!sys.name || !sys.coords) {
+    stats.skipped.invalid += 1;
+    return false;
+  }
 
   const eventTime = normalizeDate(sys.date ?? sys.updateTime);
-  if (cutoffMs > 0 && eventTime.getTime() < cutoffMs) return false;
+  if (cutoffMs > 0 && eventTime.getTime() < cutoffMs) {
+    stats.skipped.old += 1;
+    return false;
+  }
 
   const systemAddress = extractRootId64(rawJson) ?? (sys.id64 ? String(sys.id64) : null);
-  if (!systemAddress || !/^\d+$/.test(systemAddress)) return false;
+  if (!systemAddress || !/^\d+$/.test(systemAddress)) {
+    stats.skipped.invalid += 1;
+    return false;
+  }
 
   const factions = Array.isArray(sys.factions) ? sys.factions : [];
-  if (factions.length === 0) return false;
+  if (factions.length === 0) {
+    stats.skipped.invalid += 1;
+    return false;
+  }
 
   const controllingName =
     typeof sys.controllingFaction === 'string'
@@ -295,7 +312,7 @@ async function importSystem(sys, rawJson, opts, cutoffMs, stats) {
   }
   const storedMs = systemUpdatedMs.get(systemAddress) ?? -1;
   if (!opts.force && storedMs >= latestMs) {
-    stats.skipped += 1;
+    stats.skipped.unchanged += 1;
     return false;
   }
 
@@ -326,7 +343,7 @@ async function importSystem(sys, rawJson, opts, cutoffMs, stats) {
   try {
     await conn.beginTransaction();
 
-    const factionIdByName = await resolveFactions(conn, factionEntries, eventTime);
+    const factionIdByName = await resolveFactions(conn, factionEntries, eventTime, stats);
     const controllingFactionId = controllingName
       ? (factionIdByName.get(controllingName) ?? null)
       : null;
@@ -421,6 +438,7 @@ async function importSystem(sys, rawJson, opts, cutoffMs, stats) {
          ) VALUES ${historyPh.join(', ')}`,
         historyVals
       );
+      stats.factionRows += presencePh.length;
     }
 
     const stPh = [];
@@ -712,7 +730,18 @@ async function main() {
   await warmCaches();
 
   const cutoffMs = opts.days > 0 ? Date.now() - opts.days * 24 * 60 * 60 * 1000 : 0;
-  const stats = { scanned: 0, systems: 0, skipped: 0, stations: 0, marketRows: 0, errors: 0 };
+  const stats = {
+    scanned: 0,
+    systems: 0,
+    stations: 0,
+    marketRows: 0,
+    factionRows: 0,
+    newFactions: 0,
+    errors: 0,
+    skipped: { unpopulated: 0, old: 0, unchanged: 0, invalid: 0 },
+  };
+  const fmtSkip = () =>
+    `skipped: ${stats.skipped.unpopulated} unpopulated, ${stats.skipped.old} too old, ${stats.skipped.unchanged} unchanged, ${stats.skipped.invalid} invalid`;
   const startedAt = Date.now();
 
   if (!opts.file && opts.dir) {
@@ -730,16 +759,22 @@ async function main() {
     if (stats.scanned % 1000 === 0) {
       const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
       console.log(
-        `[Seed] Scanned ${stats.scanned} | Imported ${stats.systems} systems, ${stats.stations} stations, ${stats.marketRows} market rows, ${stats.skipped} unchanged skipped (${elapsedSec}s)`
+        `[Seed] Scanned ${stats.scanned} | Imported ${stats.systems} systems, ${stats.factionRows} faction presences (${stats.newFactions} new/updated factions), ${stats.stations} stations, ${stats.marketRows} market rows | ${fmtSkip()} (${elapsedSec}s)`
       );
     }
 
-    if (!POP_RE.test(rawObj)) continue;
+    if (!POP_RE.test(rawObj)) {
+      stats.skipped.unpopulated += 1;
+      continue;
+    }
     if (cutoffMs > 0) {
       const dateMatch = DATE_RE.exec(rawObj.slice(0, 2000));
       if (dateMatch) {
         const ms = normalizeDate(dateMatch[1]).getTime();
-        if (Number.isFinite(ms) && ms < cutoffMs) continue;
+        if (Number.isFinite(ms) && ms < cutoffMs) {
+          stats.skipped.old += 1;
+          continue;
+        }
       }
     }
 
@@ -790,7 +825,7 @@ async function main() {
 
   const totalSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
   console.log(
-    `[Seed] Done in ${totalSec}s — ${stats.systems} populated systems, ${stats.stations} stations/carriers, ${stats.marketRows} market rows, ${stats.skipped} unchanged skipped (${stats.errors} errors)`
+    `[Seed] Done in ${totalSec}s — ${stats.systems} systems, ${stats.factionRows} faction presences (${stats.newFactions} new/updated factions), ${stats.stations} stations/carriers, ${stats.marketRows} market rows | ${fmtSkip()} | ${stats.errors} errors`
   );
   await pool.end();
 }
