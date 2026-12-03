@@ -779,8 +779,9 @@ body {
 }
 
 .segmented {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 4px;
   padding: 3px;
   border-radius: 8px;
@@ -789,7 +790,7 @@ body {
 }
 
 .seg-btn {
-  padding: 6px 8px;
+  padding: 6px 10px;
   border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
@@ -797,6 +798,7 @@ body {
   font: inherit;
   font-size: 0.82rem;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
 }
 

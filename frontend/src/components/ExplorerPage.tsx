@@ -1107,8 +1107,8 @@ export function ExplorerPage({
                   Massacre Stacking Hubs near {nearOriginName || 'Sol'}
                 </h2>
                 <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.82rem' }}>
-                  Non-Anarchy systems within 10 Ly of a single inhabited Anarchy pirate system
-                  (ranked by faction count).
+                  Hubs within 10 Ly of a single system containing an Anarchy pirate faction (native
+                  pirate targets cannot retreat; ranked by mission-issuing faction count).
                 </p>
               </div>
             </div>
@@ -1155,7 +1155,17 @@ export function ExplorerPage({
                         {hub.target_system.name}
                       </button>{' '}
                       <span className="mono muted">({hub.target_system.distance_ly} Ly)</span>
+                      {hub.target_system.is_native_pirate ? (
+                        <span className="state-pill state-ok" style={{ marginInlineStart: '6px' }}>
+                          Native Pirate
+                        </span>
+                      ) : null}
                     </div>
+                    {hub.target_system.pirate_faction ? (
+                      <div className="muted" style={{ fontSize: '0.78rem' }}>
+                        Pirates: <strong>{hub.target_system.pirate_faction}</strong>
+                      </div>
+                    ) : null}
                     <div className="explorer-dir-card-meta muted">
                       <span>{hub.distance_ly.toFixed(1)} Ly from {nearOriginName || 'origin'}</span>
                       <span>{formatEdToken(hub.security) || '—'}</span>

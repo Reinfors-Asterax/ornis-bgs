@@ -517,6 +517,8 @@ export interface MassacreHub {
     system_address: string;
     name: string;
     distance_ly: number;
+    pirate_faction?: string;
+    is_native_pirate?: boolean;
   };
 }
 

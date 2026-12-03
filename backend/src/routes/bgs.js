@@ -225,19 +225,89 @@ router.get('/api/systems/massacre', async (req, res) => {
       return res.json({ data: [], origin: null, error: `Reference system "${near}" not found` });
     }
 
-    // Find inhabited Anarchy systems near origin, then find non-Anarchy systems within 10 Ly with only that single Anarchy target
+    // Find inhabited systems containing an Anarchy minor faction (preferring native pirate factions),
+    // then find non-Anarchy hub systems within 10 Ly that have ONLY that single Anarchy-faction system in range.
+    const targetBox = radius + 10;
     const [anarchyRows] = await pool.query(
       `SELECT s.system_address, s.name, s.x, s.y, s.z, s.population,
+              f.name AS pirate_faction, f.home_system_address
+         FROM systems s
+         JOIN faction_presence fp ON fp.system_address = s.system_address
+         JOIN factions f ON f.id = fp.faction_id
+        WHERE s.population > 0
+          AND f.government = 'Anarchy'
+          AND s.x BETWEEN ? AND ?
+          AND s.y BETWEEN ? AND ?
+          AND s.z BETWEEN ? AND ?`,
+      [
+        origin.x - targetBox,
+        origin.x + targetBox,
+        origin.y - targetBox,
+        origin.y + targetBox,
+        origin.z - targetBox,
+        origin.z + targetBox,
+      ]
+    );
+
+    const anarchySystemsMap = new Map();
+    for (const r of anarchyRows) {
+      const dx = r.x - origin.x;
+      const dy = r.y - origin.y;
+      const dz = r.z - origin.z;
+      if (Math.sqrt(dx * dx + dy * dy + dz * dz) > targetBox) continue;
+
+      const addr = String(r.system_address);
+      const isNative = Boolean(
+        isNativeFaction(
+          { name: r.pirate_faction, home_system_address: r.home_system_address },
+          { system_address: r.system_address, name: r.name }
+        )
+      );
+      const prev = anarchySystemsMap.get(addr);
+      if (!prev || (!prev.is_native_pirate && isNative)) {
+        anarchySystemsMap.set(addr, {
+          system_address: addr,
+          name: r.name,
+          x: r.x,
+          y: r.y,
+          z: r.z,
+          pirate_faction: r.pirate_faction,
+          is_native_pirate: isNative,
+        });
+      }
+    }
+    const anarchySystems = [...anarchySystemsMap.values()];
+
+    if (anarchySystems.length === 0) {
+      const empty = {
+        origin: { system_address: String(origin.system_address), name: origin.name },
+        radius,
+        data: [],
+      };
+      setCached(cacheKey, empty, 20000);
+      setPublicCache(res, 20, 40);
+      return res.json(empty);
+    }
+
+    const [candidateRows] = await pool.query(
+      `SELECT s.system_address, s.name, s.x, s.y, s.z, s.population, s.security, s.allegiance,
+              f.name AS controlling_faction,
+              (SELECT COUNT(*)
+                 FROM faction_presence fp
+                 JOIN factions pf ON pf.id = fp.faction_id
+                WHERE fp.system_address = s.system_address
+                  AND (pf.government IS NULL OR pf.government <> 'Anarchy')) AS faction_count,
               ROUND(SQRT(POW(s.x - ?, 2) + POW(s.y - ?, 2) + POW(s.z - ?, 2)), 2) AS distance_ly
          FROM systems s
+         LEFT JOIN factions f ON f.id = s.controlling_faction_id
         WHERE s.population > 0
-          AND s.government = 'Anarchy'
+          AND (s.government IS NULL OR s.government <> 'Anarchy')
           AND s.x BETWEEN ? AND ?
           AND s.y BETWEEN ? AND ?
           AND s.z BETWEEN ? AND ?
         HAVING distance_ly <= ?
-        ORDER BY distance_ly ASC
-        LIMIT 25`,
+        ORDER BY faction_count DESC, s.population DESC
+        LIMIT 300`,
       [
         origin.x,
         origin.y,
@@ -252,59 +322,22 @@ router.get('/api/systems/massacre', async (req, res) => {
       ]
     );
 
-    if (anarchyRows.length === 0) {
-      const empty = {
-        origin: { system_address: String(origin.system_address), name: origin.name },
-        radius,
-        data: [],
-      };
-      setCached(cacheKey, empty, 20000);
-      setPublicCache(res, 20, 40);
-      return res.json(empty);
-    }
-
-    const [candidateRows] = await pool.query(
-      `SELECT s.system_address, s.name, s.x, s.y, s.z, s.population, s.security, s.allegiance,
-              f.name AS controlling_faction,
-              (SELECT COUNT(*) FROM faction_presence fp WHERE fp.system_address = s.system_address) AS faction_count,
-              ROUND(SQRT(POW(s.x - ?, 2) + POW(s.y - ?, 2) + POW(s.z - ?, 2)), 2) AS distance_ly
-         FROM systems s
-         LEFT JOIN factions f ON f.id = s.controlling_faction_id
-        WHERE s.population > 0
-          AND (s.government IS NULL OR s.government <> 'Anarchy')
-          AND s.x BETWEEN ? AND ?
-          AND s.y BETWEEN ? AND ?
-          AND s.z BETWEEN ? AND ?
-        HAVING distance_ly <= ?
-        ORDER BY faction_count DESC, s.population DESC
-        LIMIT 250`,
-      [
-        origin.x,
-        origin.y,
-        origin.z,
-        origin.x - radius - 10,
-        origin.x + radius + 10,
-        origin.y - radius - 10,
-        origin.y + radius + 10,
-        origin.z - radius - 10,
-        origin.z + radius + 10,
-        radius,
-      ]
-    );
-
     const results = [];
     for (const c of candidateRows) {
       const nearbyAnarchy = [];
-      for (const a of anarchyRows) {
+      for (const a of anarchySystems) {
+        if (String(c.system_address) === a.system_address) continue;
         const dx = c.x - a.x;
         const dy = c.y - a.y;
         const dz = c.z - a.z;
         const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
         if (dist <= 10.0) {
           nearbyAnarchy.push({
-            system_address: String(a.system_address),
+            system_address: a.system_address,
             name: a.name,
             distance_ly: Number(dist.toFixed(2)),
+            pirate_faction: a.pirate_faction,
+            is_native_pirate: a.is_native_pirate,
           });
         }
       }
@@ -322,7 +355,12 @@ router.get('/api/systems/massacre', async (req, res) => {
       }
     }
 
-    results.sort((a, b) => b.faction_count - a.faction_count || a.distance_ly - b.distance_ly);
+    results.sort(
+      (a, b) =>
+        Number(b.target_system.is_native_pirate) - Number(a.target_system.is_native_pirate) ||
+        b.faction_count - a.faction_count ||
+        a.distance_ly - b.distance_ly
+    );
     const payload = {
       origin: { system_address: String(origin.system_address), name: origin.name },
       radius,
