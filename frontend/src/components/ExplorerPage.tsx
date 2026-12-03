@@ -1231,11 +1231,11 @@ export function ExplorerPage({
                     </span>
                   </div>
                   <div>
-                    <span className="banner-stat-label">Best Hub Purity</span>
+                    <span className="banner-stat-label">Mission Focus</span>
                     <span className="banner-stat-val">
                       {activeMassacreGroup.bestPurity === 1
-                        ? 'Pure 1-Target'
-                        : `${activeMassacreGroup.bestPurity} targets / 10 Ly`}
+                        ? 'Best (1 target only)'
+                        : `Shared (${activeMassacreGroup.bestPurity} targets)`}
                     </span>
                   </div>
                 </div>
@@ -1272,7 +1272,7 @@ export function ExplorerPage({
                         <th>Source System (Take Missions Here)</th>
                         <th>Distance to {activeMassacreGroup.target.name}</th>
                         <th>Mission Factions</th>
-                        <th>Board Purity</th>
+                        <th>Mission Focus</th>
                         <th>Security</th>
                       </tr>
                     </thead>
@@ -1302,13 +1302,16 @@ export function ExplorerPage({
                           </td>
                           <td>
                             {hub.anarchy_targets_10ly === 1 ? (
-                              <span className="state-pill state-ok">Pure 1-Target</span>
+                              <span className="state-pill state-ok" style={{ whiteSpace: 'nowrap' }}>
+                                Best (1 target only)
+                              </span>
                             ) : (
                               <span
                                 className="state-pill state-neutral"
-                                title="Other Anarchy-faction systems also sit within 10 Ly"
+                                style={{ whiteSpace: 'nowrap' }}
+                                title="Missions on the board split between multiple nearby pirate targets within 10 Ly"
                               >
-                                {hub.anarchy_targets_10ly} targets in 10 Ly
+                                Shared ({hub.anarchy_targets_10ly} targets)
                               </span>
                             )}
                           </td>
@@ -1373,10 +1376,12 @@ export function ExplorerPage({
                           {group.totalFactions} factions
                         </span>
                         {group.bestPurity === 1 ? (
-                          <span className="state-pill state-ok">Pure 1-Target</span>
+                          <span className="state-pill state-ok" style={{ whiteSpace: 'nowrap' }}>
+                            Best (1 target only)
+                          </span>
                         ) : (
-                          <span className="state-pill state-neutral">
-                            Best {group.bestPurity} targets
+                          <span className="state-pill state-neutral" style={{ whiteSpace: 'nowrap' }}>
+                            Shared ({group.bestPurity} targets)
                           </span>
                         )}
                       </div>

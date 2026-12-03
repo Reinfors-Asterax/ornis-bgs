@@ -128,6 +128,15 @@ export function FactionDonut({ factions, onSelectFaction }: FactionDonutProps) {
                   Native
                 </span>
               ) : null}
+              {seg.fac.government === 'Anarchy' ? (
+                <span
+                  className="state-pill state-warn"
+                  style={{ fontSize: '0.68rem', padding: '1px 6px', flexShrink: 0, whiteSpace: 'nowrap' }}
+                  title="Anarchy minor faction — eligible target for Pirate Massacre Stacking"
+                >
+                  Massacre Stacking
+                </span>
+              ) : null}
             </span>
             <span className="mono donut-row-pct">{seg.pct.toFixed(1)}%</span>
           </button>

@@ -549,6 +549,15 @@ export function SystemInspector({
                               Retreat Risk
                             </span>
                           ) : null}
+                          {fac.government === 'Anarchy' ? (
+                            <span
+                              className="state-pill state-warn"
+                              style={{ whiteSpace: 'nowrap' }}
+                              title="Anarchy minor faction — eligible target for Pirate Massacre Stacking"
+                            >
+                              Massacre Stacking
+                            </span>
+                          ) : null}
                         </div>
                       </th>
                       <td>

@@ -748,7 +748,7 @@ export function FactionInspector({
                     <th>Take Missions From (Hub)</th>
                     <th>→ Hunt In (Target)</th>
                     <th>Stack</th>
-                    <th>Mission Board</th>
+                    <th>Mission Focus</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -788,15 +788,15 @@ export function FactionInspector({
                       <td>
                         {hub.anarchy_targets_10ly === 1 ? (
                           <span className="state-pill state-ok" style={{ whiteSpace: 'nowrap' }}>
-                            Pure 1-Target
+                            Best (1 target only)
                           </span>
                         ) : (
                           <span
                             className="state-pill state-neutral"
                             style={{ whiteSpace: 'nowrap' }}
-                            title="Other Anarchy systems exist within 10 Ly, so mission boards may split targets"
+                            title="Missions on the board split between multiple nearby pirate targets within 10 Ly"
                           >
-                            {hub.anarchy_targets_10ly} targets in 10 Ly
+                            Shared ({hub.anarchy_targets_10ly} targets)
                           </span>
                         )}
                       </td>
