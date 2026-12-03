@@ -1168,7 +1168,17 @@ export function ExplorerPage({
                     ) : null}
                     <div className="explorer-dir-card-meta muted">
                       <span>{hub.distance_ly.toFixed(1)} Ly from {nearOriginName || 'origin'}</span>
-                      <span>{formatEdToken(hub.security) || '—'}</span>
+                      <span>
+                        {hub.anarchy_targets_10ly === 1 ? (
+                          <span className="state-pill state-ok">Pure 1-Target</span>
+                        ) : hub.anarchy_targets_10ly ? (
+                          <span className="state-pill state-neutral">
+                            {hub.anarchy_targets_10ly} targets in 10 Ly
+                          </span>
+                        ) : (
+                          formatEdToken(hub.security) || '—'
+                        )}
+                      </span>
                     </div>
                   </div>
                 ))}

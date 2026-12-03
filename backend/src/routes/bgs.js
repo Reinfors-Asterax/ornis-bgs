@@ -322,6 +322,7 @@ router.get('/api/systems/massacre', async (req, res) => {
       ]
     );
 
+    const originAddr = String(origin.system_address);
     const results = [];
     for (const c of candidateRows) {
       const nearbyAnarchy = [];
@@ -341,7 +342,13 @@ router.get('/api/systems/massacre', async (req, res) => {
           });
         }
       }
-      if (nearbyAnarchy.length === 1 && Number(c.faction_count ?? 0) >= 3) {
+      if (nearbyAnarchy.length >= 1 && Number(c.faction_count ?? 0) >= 3) {
+        nearbyAnarchy.sort(
+          (a, b) =>
+            Number(b.system_address === originAddr) - Number(a.system_address === originAddr) ||
+            Number(b.is_native_pirate) - Number(a.is_native_pirate) ||
+            a.distance_ly - b.distance_ly
+        );
         results.push({
           system_address: String(c.system_address),
           name: c.name,
@@ -350,6 +357,7 @@ router.get('/api/systems/massacre', async (req, res) => {
           population: Number(c.population ?? 0),
           faction_count: Number(c.faction_count ?? 0),
           distance_ly: Number(c.distance_ly),
+          anarchy_targets_10ly: nearbyAnarchy.length,
           target_system: nearbyAnarchy[0],
         });
       }
@@ -357,6 +365,9 @@ router.get('/api/systems/massacre', async (req, res) => {
 
     results.sort(
       (a, b) =>
+        Number(b.target_system.system_address === originAddr) -
+          Number(a.target_system.system_address === originAddr) ||
+        a.anarchy_targets_10ly - b.anarchy_targets_10ly ||
         Number(b.target_system.is_native_pirate) - Number(a.target_system.is_native_pirate) ||
         b.faction_count - a.faction_count ||
         a.distance_ly - b.distance_ly

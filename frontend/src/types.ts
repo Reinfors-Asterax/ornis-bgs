@@ -513,6 +513,7 @@ export interface MassacreHub {
   population: number;
   faction_count: number;
   distance_ly: number;
+  anarchy_targets_10ly?: number;
   target_system: {
     system_address: string;
     name: string;
