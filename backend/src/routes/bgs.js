@@ -230,7 +230,7 @@ router.get('/api/systems/massacre', async (req, res) => {
     const targetBox = radius + 10;
     const [anarchyRows] = await pool.query(
       `SELECT s.system_address, s.name, s.x, s.y, s.z, s.population,
-              f.name AS pirate_faction, f.home_system_address
+              f.name AS pirate_faction, f.home_system_address, f.system_count
          FROM systems s
          JOIN faction_presence fp ON fp.system_address = s.system_address
          JOIN factions f ON f.id = fp.faction_id
@@ -258,10 +258,13 @@ router.get('/api/systems/massacre', async (req, res) => {
 
       const addr = String(r.system_address);
       const isNative = Boolean(
-        isNativeFaction(
-          { name: r.pirate_faction, home_system_address: r.home_system_address },
-          { system_address: r.system_address, name: r.name }
-        )
+        isNativeFaction({
+          factionName: r.pirate_faction,
+          homeSystemAddress: r.home_system_address,
+          systemAddress: r.system_address,
+          systemName: r.name,
+          systemCount: r.system_count,
+        })
       );
       const prev = anarchySystemsMap.get(addr);
       if (!prev || (!prev.is_native_pirate && isNative)) {
