@@ -20,9 +20,13 @@ function parseArgs(argv) {
     file: null,
     dir: null,
     limit: 0,
-    concurrency: 8,
+    concurrency: Math.min(16, Math.max(8, Number(process.env.DB_POOL_LIMIT ?? 10))),
+    batchSize: 100,
     scanner: 'line',
     force: false,
+    populatedOnly: false,
+    quiet: false,
+    includeHistory: true,
     includeMarkets: true,
     includeCarriers: true,
   };
@@ -40,26 +44,38 @@ function parseArgs(argv) {
       opts.limit = Math.max(0, Number(arg.slice(8)) || 0);
     } else if (arg.startsWith('--concurrency=')) {
       opts.concurrency = Math.min(32, Math.max(1, Number(arg.slice(14)) || 8));
+    } else if (arg.startsWith('--batch=')) {
+      opts.batchSize = Math.min(500, Math.max(1, Number(arg.slice(8)) || 100));
     } else if (arg.startsWith('--scanner=')) {
       const mode = arg.slice(10).trim();
       opts.scanner = mode === 'brace' ? 'brace' : 'line';
     } else if (arg === '--force') {
       opts.force = true;
+    } else if (arg === '--populated-only') {
+      opts.populatedOnly = true;
+    } else if (arg === '--quiet' || arg === '-q') {
+      opts.quiet = true;
+    } else if (arg === '--skip-history') {
+      opts.includeHistory = false;
     } else if (arg === '--skip-markets') {
       opts.includeMarkets = false;
     } else if (arg === '--no-carriers') {
       opts.includeCarriers = false;
     } else if (arg === '--help' || arg === '-h') {
       console.log(`Usage: npm run seed:spansh -- [options]
-  --days=N          Only import systems updated within last N days (default: 2; 0 = no cutoff)
+  --days=N          Selects dump (1day/7days/populated). Old systems are still imported when the DB is missing their stations/markets
   --source=NAME     Spansh dump: 1day | 7days | populated (auto-selected from --days)
   --file=PATH       Read from a local .json or .json.gz file instead of downloading
   --dir=PATH        Folder with Spansh dumps; picks the matching galaxy_<source>.json[.gz] (or newest galaxy*.json[.gz]). Also via SPANSH_DIR env
-  --limit=N         Stop after importing N populated systems (for quick tests)
-  --concurrency=N   Parallel DB imports (default 8; keep <= DB_POOL_LIMIT)
+  --limit=N         Stop after importing N systems (for quick tests)
+  --concurrency=N   Parallel DB batch workers (default 8; keep <= DB_POOL_LIMIT)
+  --batch=N         Systems per DB transaction/batch (default 100; max 500)
   --scanner=MODE    Stream splitter: line (default) | brace
   --force           Re-import systems even if the DB already has newer/equal data
-                    Skip reasons: unpopulated (pop 0), too old (outside --days), unchanged (DB already newer), invalid (missing name/coords/id/factions)
+                    Skip reasons: unpopulated (only with --populated-only), up-to-date (DB already has equal/newer system, factions, stations & markets), invalid (missing name/coords/id)
+  --populated-only  Only import populated systems (old behaviour; much faster)
+  --quiet, -q       Suppress live progress output (only print startup, errors & summary)
+  --skip-history    Skip faction_history snapshots (much faster initial seed)
   --skip-markets    Skip commodity market prices
   --no-carriers     Skip Fleet Carriers`);
       process.exit(0);
@@ -157,18 +173,34 @@ function normalizeStateArray(arr) {
 const factionIdCache = new Map();
 const commodityIdCache = new Map();
 const systemUpdatedMs = new Map();
+const systemPresenceInfo = new Map();
+const stationUpdatedMs = new Map();
+const marketUpdatedMs = new Map();
 
 async function warmCaches() {
-  const [[facRows], [comRows], [sysRows]] = await Promise.all([
+  const [[facRows], [comRows], [sysRows], [presRows], [stRows], [mkRows]] = await Promise.all([
     pool.query('SELECT id, name FROM factions'),
     pool.query('SELECT id, symbol FROM commodities'),
     pool.query('SELECT system_address, UNIX_TIMESTAMP(updated_at) * 1000 AS ms FROM systems'),
+    pool.query(
+      'SELECT system_address, COUNT(*) AS cnt, UNIX_TIMESTAMP(MAX(updated_at)) * 1000 AS ms FROM faction_presence GROUP BY system_address'
+    ),
+    pool.query('SELECT market_id, UNIX_TIMESTAMP(updated_at) * 1000 AS ms FROM stations'),
+    pool.query('SELECT market_id, UNIX_TIMESTAMP(MAX(updated_at)) * 1000 AS ms FROM station_markets GROUP BY market_id'),
   ]);
   for (const r of facRows) factionIdCache.set(String(r.name), Number(r.id));
   for (const r of comRows) commodityIdCache.set(String(r.symbol).toLowerCase(), Number(r.id));
   for (const r of sysRows) systemUpdatedMs.set(String(r.system_address), Number(r.ms ?? 0));
+  for (const r of presRows) {
+    systemPresenceInfo.set(String(r.system_address), {
+      count: Number(r.cnt ?? 0),
+      ms: Number(r.ms ?? 0),
+    });
+  }
+  for (const r of stRows) stationUpdatedMs.set(String(r.market_id), Number(r.ms ?? 0));
+  for (const r of mkRows) marketUpdatedMs.set(String(r.market_id), Number(r.ms ?? 0));
   console.log(
-    `[Seed] Loaded ${factionIdCache.size} factions, ${commodityIdCache.size} commodities, ${systemUpdatedMs.size} systems into cache`
+    `[Seed] Loaded ${factionIdCache.size} factions, ${commodityIdCache.size} commodities, ${systemUpdatedMs.size} systems (${systemPresenceInfo.size} with presences), ${stationUpdatedMs.size} stations, ${marketUpdatedMs.size} markets into cache`
   );
 }
 
@@ -264,34 +296,26 @@ async function resolveCommodities(conn, items) {
   return idBySymbol;
 }
 
-async function importSystem(sys, rawJson, opts, cutoffMs, stats) {
-  const pop = Number(sys.population ?? 0);
-  if (!pop || pop <= 0) {
+function prepareSystemWork(sys, rawJson, opts, stats) {
+  const pop = Math.max(0, Number(sys.population ?? 0) || 0);
+  if (opts.populatedOnly && pop <= 0) {
     stats.skipped.unpopulated += 1;
-    return false;
+    return null;
   }
   if (!sys.name || !sys.coords) {
     stats.skipped.invalid += 1;
-    return false;
+    return null;
   }
 
   const eventTime = normalizeDate(sys.date ?? sys.updateTime);
-  if (cutoffMs > 0 && eventTime.getTime() < cutoffMs) {
-    stats.skipped.old += 1;
-    return false;
-  }
 
   const systemAddress = extractRootId64(rawJson) ?? (sys.id64 ? String(sys.id64) : null);
   if (!systemAddress || !/^\d+$/.test(systemAddress)) {
     stats.skipped.invalid += 1;
-    return false;
+    return null;
   }
 
   const factions = Array.isArray(sys.factions) ? sys.factions : [];
-  if (factions.length === 0) {
-    stats.skipped.invalid += 1;
-    return false;
-  }
 
   const controllingName =
     typeof sys.controllingFaction === 'string'
@@ -302,259 +326,467 @@ async function importSystem(sys, rawJson, opts, cutoffMs, stats) {
   const stations = Array.isArray(sys.stations) ? sys.stations : [];
 
   const sysMs = eventTime.getTime();
-  let latestMs = sysMs;
+  const storedSysMs = systemUpdatedMs.get(systemAddress) ?? -1;
+  const sysNewer = !systemUpdatedMs.has(systemAddress) || sysMs > storedSysMs;
+
+  const eligibleStations = [];
+  let anyStationNewer = false;
+  let anyMarketNewer = false;
+
   for (const st of stations) {
     if (!st?.name) continue;
     const carrier = isCarrierStation(st.name, st.type);
     if (carrier && !opts.includeCarriers) continue;
-    const stMs = normalizeDate(st.updateTime ?? st.market?.updateTime ?? eventTime).getTime();
-    if (stMs > latestMs) latestMs = stMs;
-  }
-  const storedMs = systemUpdatedMs.get(systemAddress) ?? -1;
-  if (!opts.force && storedMs >= latestMs) {
-    stats.skipped.unchanged += 1;
-    return false;
+
+    const marketId = rawStationIds.get(st.name) ?? (st.id ? String(st.id) : null);
+    if (!marketId || !/^\d+$/.test(marketId)) continue;
+
+    const stTime = normalizeDate(st.updateTime ?? st.market?.updateTime ?? eventTime);
+    const stMs = stTime.getTime();
+    const storedStMs = stationUpdatedMs.get(marketId) ?? -1;
+    const stNewer = !stationUpdatedMs.has(marketId) || stMs > storedStMs;
+
+    const hasMarket =
+      opts.includeMarkets &&
+      Array.isArray(st.market?.commodities) &&
+      st.market.commodities.length > 0;
+    const mTime = hasMarket ? normalizeDate(st.market.updateTime ?? stTime) : stTime;
+    const mTimeMs = mTime.getTime();
+    const storedMkMs = marketUpdatedMs.get(marketId) ?? -1;
+    const mkNewer = hasMarket && (!marketUpdatedMs.has(marketId) || mTimeMs > storedMkMs);
+
+    if (stNewer) anyStationNewer = true;
+    if (mkNewer) anyMarketNewer = true;
+
+    eligibleStations.push({
+      st,
+      carrier,
+      marketId,
+      stTime,
+      stMs,
+      storedStMs,
+      stNewer,
+      hasMarket,
+      mTime,
+      mTimeMs,
+      storedMkMs,
+      mkNewer,
+    });
   }
 
-  const factionEntries = factions
-    .filter((f) => f?.name)
-    .map((f) => ({
-      name: String(f.name),
-      allegiance: f.allegiance ?? null,
-      government: f.government ?? null,
-      homeSystemAddress:
-        matchesSystemName(f.name, sys.name) &&
-        !hasRetreatState(f.state, f.activeStates, f.pendingStates)
-          ? systemAddress
-          : null,
-    }));
-  if (controllingName) {
-    factionEntries.push({ name: controllingName, allegiance: null, government: null });
+  const storedPres = systemPresenceInfo.get(systemAddress);
+  const factionsNeedWork =
+    factions.length > 0 &&
+    (!storedPres || storedPres.count < factions.length || sysMs > storedPres.ms);
+
+  const writeSystem = opts.force || sysNewer;
+  const writeFactions = (opts.force && factions.length > 0) || factionsNeedWork;
+  const needsWork = writeSystem || writeFactions || anyStationNewer || anyMarketNewer;
+  if (!needsWork) {
+    stats.skipped.upToDate += 1;
+    return null;
   }
-  for (const st of stations) {
-    const stFac =
-      typeof st.controllingFaction === 'string'
-        ? st.controllingFaction
-        : (st.controllingFaction?.name ?? null);
-    if (stFac) factionEntries.push({ name: stFac, allegiance: null, government: null });
+
+  const factionEntries = [];
+  if (writeSystem || writeFactions) {
+    for (const f of factions) {
+      if (!f?.name) continue;
+      factionEntries.push({
+        name: String(f.name),
+        allegiance: f.allegiance ?? null,
+        government: f.government ?? null,
+        homeSystemAddress:
+          matchesSystemName(f.name, sys.name) &&
+          !hasRetreatState(f.state, f.activeStates, f.pendingStates)
+            ? systemAddress
+            : null,
+      });
+    }
+    if (writeSystem && controllingName) {
+      factionEntries.push({ name: controllingName, allegiance: null, government: null });
+    }
+  }
+
+  const stationsToWrite = [];
+  const marketsToWrite = [];
+  const commodityItems = [];
+
+  for (const item of eligibleStations) {
+    if (writeSystem || item.stNewer || opts.force) {
+      const stFac =
+        typeof item.st.controllingFaction === 'string'
+          ? item.st.controllingFaction
+          : (item.st.controllingFaction?.name ?? null);
+      if (stFac) factionEntries.push({ name: stFac, allegiance: null, government: null });
+    }
+
+    if (opts.force || item.stNewer) {
+      stationsToWrite.push(item);
+    }
+
+    if (item.hasMarket && (opts.force || item.mkNewer)) {
+      const active = item.st.market.commodities.filter((c) => {
+        const buyPrice = Number(c.buyPrice ?? 0);
+        const sellPrice = Number(c.sellPrice ?? 0);
+        const stock = Number(c.supply ?? c.stock ?? 0);
+        const demand = Number(c.demand ?? 0);
+        return (buyPrice > 0 && stock > 0) || (sellPrice > 0 && demand > 0);
+      });
+      if (active.length > 0) {
+        marketsToWrite.push({
+          marketId: item.marketId,
+          mTime: item.mTime,
+          mTimeMs: item.mTimeMs,
+          storedMkMs: item.storedMkMs,
+          active,
+        });
+        for (const c of active) commodityItems.push(c);
+      }
+    }
+  }
+
+  return {
+    systemAddress,
+    sys,
+    pop,
+    eventTime,
+    sysMs,
+    storedSysMs,
+    controllingName,
+    factions,
+    storedPres,
+    writeSystem,
+    writeFactions,
+    sysNewer,
+    factionEntries,
+    stationsToWrite,
+    marketsToWrite,
+    commodityItems,
+  };
+}
+
+async function flushBatch(batch, opts, stats) {
+  if (batch.length === 0) return 0;
+
+  const allFactionEntries = [];
+  const allCommodityItems = [];
+  for (const w of batch) {
+    for (const fe of w.factionEntries) allFactionEntries.push(fe);
+    for (const ci of w.commodityItems) allCommodityItems.push(ci);
   }
 
   const conn = await pool.getConnection();
   try {
-    await conn.beginTransaction();
+    const [, factionIdByName, cidBySym] = await Promise.all([
+      conn.query('START TRANSACTION'),
+      allFactionEntries.length > 0
+        ? resolveFactions(conn, allFactionEntries, batch[0].eventTime, stats)
+        : Promise.resolve(new Map()),
+      allCommodityItems.length > 0
+        ? resolveCommodities(conn, allCommodityItems)
+        : Promise.resolve(new Map()),
+    ]);
 
-    const factionIdByName = await resolveFactions(conn, factionEntries, eventTime, stats);
-    const controllingFactionId = controllingName
-      ? (factionIdByName.get(controllingName) ?? null)
-      : null;
-
-    await conn.query(
-      `INSERT INTO systems (
-         system_address, name, x, y, z, population,
-         controlling_faction_id, allegiance, government, security, economy, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE
-         name = VALUES(name),
-         x = VALUES(x),
-         y = VALUES(y),
-         z = VALUES(z),
-         population = VALUES(population),
-         controlling_faction_id = VALUES(controlling_faction_id),
-         allegiance = VALUES(allegiance),
-         government = VALUES(government),
-         security = VALUES(security),
-         economy = VALUES(economy),
-         updated_at = GREATEST(updated_at, VALUES(updated_at))`,
-      [
-        systemAddress,
-        String(sys.name).slice(0, 128),
-        Number(sys.coords.x ?? 0),
-        Number(sys.coords.y ?? 0),
-        Number(sys.coords.z ?? 0),
-        pop,
-        controllingFactionId,
-        sys.allegiance ?? null,
-        sys.government ?? null,
-        sys.security ?? null,
-        sys.primaryEconomy ?? sys.economy ?? null,
-        eventTime,
-      ]
-    );
-
-    const presentIds = [];
-    const presencePh = [];
-    const presenceVals = [];
+    const sysMap = new Map();
+    const presMap = new Map();
     const historyPh = [];
     const historyVals = [];
+    const stMap = new Map();
+    const mkMap = new Map();
 
-    for (const f of factions) {
-      const fid = factionIdByName.get(f.name);
-      if (!fid) continue;
-      presentIds.push(fid);
-      const inf = Number(Number(f.influence ?? 0).toFixed(6));
-      const state = f.state ?? 'None';
-      const happiness = f.happiness ?? null;
+    for (const w of batch) {
+      if (w.writeSystem) {
+        const prev = sysMap.get(w.systemAddress);
+        if (!prev || w.sysMs >= prev.sysMs) {
+          const controllingFactionId = w.controllingName
+            ? (factionIdByName.get(w.controllingName) ?? null)
+            : null;
+          sysMap.set(w.systemAddress, {
+            sysMs: w.sysMs,
+            vals: [
+              w.systemAddress,
+              String(w.sys.name).slice(0, 128),
+              Number(w.sys.coords.x ?? 0),
+              Number(w.sys.coords.y ?? 0),
+              Number(w.sys.coords.z ?? 0),
+              w.pop,
+              controllingFactionId,
+              w.sys.allegiance ?? null,
+              w.sys.government ?? null,
+              w.sys.security ?? null,
+              w.sys.primaryEconomy ?? w.sys.economy ?? null,
+              w.eventTime,
+            ],
+          });
+        }
+      }
 
-      const activeNorm = normalizeStateArray(f.activeStates);
-      const pendingNorm = normalizeStateArray(f.pendingStates);
-      const recoveringNorm = normalizeStateArray(f.recoveringStates);
+      if (w.writeFactions) {
+        for (const f of w.factions) {
+          const fid = factionIdByName.get(f.name);
+          if (!fid) continue;
+          const inf = Number(Number(f.influence ?? 0).toFixed(6));
+          const state = f.state ?? 'None';
+          const happiness = f.happiness ?? null;
 
-      presencePh.push('(?, ?, ?, ?, ?, ?, ?, ?, ?)');
-      presenceVals.push(
-        systemAddress,
-        fid,
-        inf,
-        state,
-        happiness,
-        activeNorm.length > 0 ? JSON.stringify(activeNorm) : null,
-        pendingNorm.length > 0 ? JSON.stringify(pendingNorm) : null,
-        recoveringNorm.length > 0 ? JSON.stringify(recoveringNorm) : null,
-        eventTime
-      );
+          const activeNorm = normalizeStateArray(f.activeStates);
+          const pendingNorm = normalizeStateArray(f.pendingStates);
+          const recoveringNorm = normalizeStateArray(f.recoveringStates);
 
-      historyPh.push('(?, ?, ?, ?, ?, ?)');
-      historyVals.push(systemAddress, fid, inf, state, happiness, eventTime);
-    }
-
-    if (presencePh.length > 0) {
-      await conn.query(
-        `INSERT INTO faction_presence (
-           system_address, faction_id, influence, state, happiness,
-           active_states, pending_states, recovering_states, updated_at
-         ) VALUES ${presencePh.join(', ')}
-         ON DUPLICATE KEY UPDATE
-           influence = VALUES(influence),
-           state = VALUES(state),
-           happiness = VALUES(happiness),
-           active_states = VALUES(active_states),
-           pending_states = VALUES(pending_states),
-           recovering_states = VALUES(recovering_states),
-           updated_at = GREATEST(updated_at, VALUES(updated_at))`,
-        presenceVals
-      );
-      await conn.query(
-        `INSERT INTO faction_history (
-           system_address, faction_id, influence, state, happiness, recorded_at
-         ) VALUES ${historyPh.join(', ')}`,
-        historyVals
-      );
-      stats.factionRows += presencePh.length;
-    }
-
-    const stPh = [];
-    const stVals = [];
-    const mPh = [];
-    const mVals = [];
-    const MAX_MED = 16777215;
-    const clampMed = (v) => Math.min(MAX_MED, Math.max(0, Math.round(Number(v) || 0)));
-
-    for (const st of stations) {
-      if (!st?.name) continue;
-      const carrier = isCarrierStation(st.name, st.type);
-      if (carrier && !opts.includeCarriers) continue;
-
-      const marketId = rawStationIds.get(st.name) ?? (st.id ? String(st.id) : null);
-      if (!marketId || !/^\d+$/.test(marketId)) continue;
-
-      const stTime = normalizeDate(st.updateTime ?? st.market?.updateTime ?? eventTime);
-      const stFacName =
-        typeof st.controllingFaction === 'string'
-          ? st.controllingFaction
-          : (st.controllingFaction?.name ?? null);
-      const stFacId = !carrier && stFacName ? (factionIdByName.get(stFacName) ?? null) : null;
-
-      stPh.push('(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
-      stVals.push(
-        marketId,
-        systemAddress,
-        String(st.name).slice(0, 128),
-        st.type ? String(st.type).slice(0, 48) : carrier ? 'FleetCarrier' : null,
-        carrier ? 1 : 0,
-        stFacId,
-        st.primaryEconomy ?? null,
-        inferPadSize(st, carrier),
-        typeof st.distanceToArrival === 'number' ? st.distanceToArrival : null,
-        stTime
-      );
-
-      if (opts.includeMarkets && Array.isArray(st.market?.commodities) && st.market.commodities.length > 0) {
-        const active = st.market.commodities.filter((c) => {
-          const buyPrice = Number(c.buyPrice ?? 0);
-          const sellPrice = Number(c.sellPrice ?? 0);
-          const stock = Number(c.supply ?? c.stock ?? 0);
-          const demand = Number(c.demand ?? 0);
-          return (buyPrice > 0 && stock > 0) || (sellPrice > 0 && demand > 0);
-        });
-
-        if (active.length > 0) {
-          const cidBySym = await resolveCommodities(conn, active);
-          const mTime = normalizeDate(st.market.updateTime ?? stTime);
-
-          for (const c of active) {
-            const sym = String(c.symbol || c.name || '').trim().toLowerCase().slice(0, 64);
-            const cid = cidBySym.get(sym);
-            if (!cid) continue;
-            mPh.push('(?, ?, ?, ?, ?, ?, ?)');
-            mVals.push(
-              marketId,
-              cid,
-              clampMed(c.buyPrice),
-              clampMed(c.sellPrice),
-              clampMed(c.supply ?? c.stock),
-              clampMed(c.demand),
-              mTime
-            );
+          const pk = `${w.systemAddress}:${fid}`;
+          const prevPres = presMap.get(pk);
+          if (!prevPres || w.sysMs >= prevPres.sysMs) {
+            presMap.set(pk, {
+              sysMs: w.sysMs,
+              vals: [
+                w.systemAddress,
+                fid,
+                inf,
+                state,
+                happiness,
+                activeNorm.length > 0 ? JSON.stringify(activeNorm) : null,
+                pendingNorm.length > 0 ? JSON.stringify(pendingNorm) : null,
+                recoveringNorm.length > 0 ? JSON.stringify(recoveringNorm) : null,
+                w.eventTime,
+              ],
+            });
           }
+
+          if (opts.includeHistory) {
+            historyPh.push('(?, ?, ?, ?, ?, ?)');
+            historyVals.push(w.systemAddress, fid, inf, state, happiness, w.eventTime);
+          }
+        }
+      }
+
+      for (const item of w.stationsToWrite) {
+        const { st, carrier, marketId, stTime, stMs, storedStMs } = item;
+        const prevSt = stMap.get(marketId);
+        if (!prevSt || stMs >= prevSt.stMs) {
+          const stFacName =
+            typeof st.controllingFaction === 'string'
+              ? st.controllingFaction
+              : (st.controllingFaction?.name ?? null);
+          const stFacId = !carrier && stFacName ? (factionIdByName.get(stFacName) ?? null) : null;
+          stMap.set(marketId, {
+            marketId,
+            stMs,
+            ms: Math.max(storedStMs, stMs),
+            vals: [
+              marketId,
+              w.systemAddress,
+              String(st.name).slice(0, 128),
+              st.type ? String(st.type).slice(0, 48) : carrier ? 'FleetCarrier' : null,
+              carrier ? 1 : 0,
+              stFacId,
+              st.primaryEconomy ?? null,
+              inferPadSize(st, carrier),
+              typeof st.distanceToArrival === 'number' ? st.distanceToArrival : null,
+              stTime,
+            ],
+          });
+        }
+      }
+
+      for (const mk of w.marketsToWrite) {
+        const prevMk = mkMap.get(mk.marketId);
+        if (!prevMk || mk.mTimeMs >= prevMk.mTimeMs) {
+          mkMap.set(mk.marketId, mk);
         }
       }
     }
 
-    if (stPh.length > 0) {
-      await conn.query(
-        `INSERT INTO stations (
-           market_id, system_address, name, station_type, is_carrier,
-           controlling_faction_id, economy, max_pad_size, distance_ls, updated_at
-         ) VALUES ${stPh.join(', ')}
-         ON DUPLICATE KEY UPDATE
-           system_address = VALUES(system_address),
-           name = VALUES(name),
-           station_type = COALESCE(VALUES(station_type), station_type),
-           is_carrier = GREATEST(is_carrier, VALUES(is_carrier)),
-           controlling_faction_id = COALESCE(VALUES(controlling_faction_id), controlling_faction_id),
-           economy = COALESCE(VALUES(economy), economy),
-           max_pad_size = COALESCE(VALUES(max_pad_size), max_pad_size),
-           distance_ls = COALESCE(VALUES(distance_ls), distance_ls),
-           updated_at = GREATEST(updated_at, VALUES(updated_at))`,
-        stVals
-      );
-      stats.stations += stPh.length;
+    const CHUNK_ROWS = 2000;
+
+    if (sysMap.size > 0) {
+      const sysEntries = [...sysMap.values()];
+      for (let i = 0; i < sysEntries.length; i += CHUNK_ROWS) {
+        const slice = sysEntries.slice(i, i + CHUNK_ROWS);
+        const ph = slice.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+        const vals = slice.flatMap((e) => e.vals);
+        await conn.query(
+          `INSERT INTO systems (
+             system_address, name, x, y, z, population,
+             controlling_faction_id, allegiance, government, security, economy, updated_at
+           ) VALUES ${ph}
+           ON DUPLICATE KEY UPDATE
+             name = IF(VALUES(updated_at) >= updated_at, VALUES(name), name),
+             x = IF(VALUES(updated_at) >= updated_at, VALUES(x), x),
+             y = IF(VALUES(updated_at) >= updated_at, VALUES(y), y),
+             z = IF(VALUES(updated_at) >= updated_at, VALUES(z), z),
+             population = IF(VALUES(updated_at) >= updated_at, VALUES(population), population),
+             controlling_faction_id = IF(VALUES(updated_at) >= updated_at, VALUES(controlling_faction_id), controlling_faction_id),
+             allegiance = IF(VALUES(updated_at) >= updated_at, VALUES(allegiance), allegiance),
+             government = IF(VALUES(updated_at) >= updated_at, VALUES(government), government),
+             security = IF(VALUES(updated_at) >= updated_at, VALUES(security), security),
+             economy = IF(VALUES(updated_at) >= updated_at, VALUES(economy), economy),
+             updated_at = GREATEST(updated_at, VALUES(updated_at))`,
+          vals
+        );
+      }
+    }
+
+    const stage2Queries = [];
+
+    if (presMap.size > 0) {
+      const presEntries = [...presMap.values()];
+      for (let i = 0; i < presEntries.length; i += CHUNK_ROWS) {
+        const slice = presEntries.slice(i, i + CHUNK_ROWS);
+        const ph = slice.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+        const vals = slice.flatMap((e) => e.vals);
+        stage2Queries.push(
+          conn.query(
+            `INSERT INTO faction_presence (
+               system_address, faction_id, influence, state, happiness,
+               active_states, pending_states, recovering_states, updated_at
+             ) VALUES ${ph}
+             ON DUPLICATE KEY UPDATE
+               influence = IF(VALUES(updated_at) >= updated_at, VALUES(influence), influence),
+               state = IF(VALUES(updated_at) >= updated_at, VALUES(state), state),
+               happiness = IF(VALUES(updated_at) >= updated_at, VALUES(happiness), happiness),
+               active_states = IF(VALUES(updated_at) >= updated_at, VALUES(active_states), active_states),
+               pending_states = IF(VALUES(updated_at) >= updated_at, VALUES(pending_states), pending_states),
+               recovering_states = IF(VALUES(updated_at) >= updated_at, VALUES(recovering_states), recovering_states),
+               updated_at = GREATEST(updated_at, VALUES(updated_at))`,
+            vals
+          )
+        );
+      }
+      if (opts.includeHistory && historyPh.length > 0) {
+        for (let i = 0; i < historyPh.length; i += CHUNK_ROWS) {
+          const phSlice = historyPh.slice(i, i + CHUNK_ROWS);
+          const valSlice = historyVals.slice(i * 6, (i + CHUNK_ROWS) * 6);
+          stage2Queries.push(
+            conn.query(
+              `INSERT INTO faction_history (
+                 system_address, faction_id, influence, state, happiness, recorded_at
+               ) VALUES ${phSlice.join(', ')}`,
+              valSlice
+            )
+          );
+        }
+      }
+    }
+
+    const stEntries = [...stMap.values()];
+    if (stEntries.length > 0) {
+      for (let i = 0; i < stEntries.length; i += CHUNK_ROWS) {
+        const slice = stEntries.slice(i, i + CHUNK_ROWS);
+        const ph = slice.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+        const vals = slice.flatMap((e) => e.vals);
+        stage2Queries.push(
+          conn.query(
+            `INSERT INTO stations (
+               market_id, system_address, name, station_type, is_carrier,
+               controlling_faction_id, economy, max_pad_size, distance_ls, updated_at
+             ) VALUES ${ph}
+             ON DUPLICATE KEY UPDATE
+               system_address = IF(VALUES(updated_at) >= updated_at, VALUES(system_address), system_address),
+               name = IF(VALUES(updated_at) >= updated_at, VALUES(name), name),
+               station_type = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(station_type), station_type), station_type),
+               is_carrier = GREATEST(is_carrier, VALUES(is_carrier)),
+               controlling_faction_id = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(controlling_faction_id), controlling_faction_id), controlling_faction_id),
+               economy = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(economy), economy), economy),
+               max_pad_size = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(max_pad_size), max_pad_size), max_pad_size),
+               distance_ls = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(distance_ls), distance_ls), distance_ls),
+               updated_at = GREATEST(updated_at, VALUES(updated_at))`,
+            vals
+          )
+        );
+      }
+    }
+
+    if (stage2Queries.length > 0) {
+      await Promise.all(stage2Queries);
+    }
+
+    const mPh = [];
+    const mVals = [];
+    const writtenMarkets = [];
+    const MAX_MED = 16777215;
+    const clampMed = (v) => Math.min(MAX_MED, Math.max(0, Math.round(Number(v) || 0)));
+
+    for (const mk of mkMap.values()) {
+      let addedRows = 0;
+      for (const c of mk.active) {
+        const sym = String(c.symbol || c.name || '').trim().toLowerCase().slice(0, 64);
+        const cid = cidBySym.get(sym);
+        if (!cid) continue;
+        mPh.push('(?, ?, ?, ?, ?, ?, ?)');
+        mVals.push(
+          mk.marketId,
+          cid,
+          clampMed(c.buyPrice),
+          clampMed(c.sellPrice),
+          clampMed(c.supply ?? c.stock),
+          clampMed(c.demand),
+          mk.mTime
+        );
+        addedRows += 1;
+      }
+      if (addedRows > 0) {
+        writtenMarkets.push({ marketId: mk.marketId, ms: Math.max(mk.storedMkMs, mk.mTimeMs) });
+      }
     }
 
     if (mPh.length > 0) {
-      const CHUNK_ROWS = 1000;
-      for (let i = 0; i < mPh.length; i += CHUNK_ROWS) {
-        const phSlice = mPh.slice(i, i + CHUNK_ROWS);
-        const valSlice = mVals.slice(i * 7, (i + CHUNK_ROWS) * 7);
-        await conn.query(
-          `INSERT INTO station_markets (
-             market_id, commodity_id, buy_price, sell_price, stock, demand, updated_at
-           ) VALUES ${phSlice.join(', ')}
-           ON DUPLICATE KEY UPDATE
-             buy_price = VALUES(buy_price),
-             sell_price = VALUES(sell_price),
-             stock = VALUES(stock),
-             demand = VALUES(demand),
-             updated_at = GREATEST(updated_at, VALUES(updated_at))`,
-          valSlice
+      const MK_CHUNK = 4000;
+      const marketQueries = [];
+      for (let i = 0; i < mPh.length; i += MK_CHUNK) {
+        const phSlice = mPh.slice(i, i + MK_CHUNK);
+        const valSlice = mVals.slice(i * 7, (i + MK_CHUNK) * 7);
+        marketQueries.push(
+          conn.query(
+            `INSERT INTO station_markets (
+               market_id, commodity_id, buy_price, sell_price, stock, demand, updated_at
+             ) VALUES ${phSlice.join(', ')}
+             ON DUPLICATE KEY UPDATE
+               buy_price = IF(VALUES(updated_at) >= updated_at, VALUES(buy_price), buy_price),
+               sell_price = IF(VALUES(updated_at) >= updated_at, VALUES(sell_price), sell_price),
+               stock = IF(VALUES(updated_at) >= updated_at, VALUES(stock), stock),
+               demand = IF(VALUES(updated_at) >= updated_at, VALUES(demand), demand),
+               updated_at = GREATEST(updated_at, VALUES(updated_at))`,
+            valSlice
+          )
         );
       }
-      stats.marketRows += mPh.length;
+      await Promise.all(marketQueries);
     }
 
     await conn.commit();
-    systemUpdatedMs.set(systemAddress, Math.max(storedMs, sysMs));
-    stats.systems += 1;
-    return true;
+
+    let wroteSystems = 0;
+    for (const w of batch) {
+      if (w.writeSystem) {
+        systemUpdatedMs.set(w.systemAddress, Math.max(w.storedSysMs, w.sysMs));
+      }
+      if (w.writeFactions) {
+        systemPresenceInfo.set(w.systemAddress, {
+          count: Math.max(w.storedPres?.count ?? 0, w.factions.length),
+          ms: Math.max(w.storedPres?.ms ?? -1, w.sysMs),
+        });
+      }
+      const wroteAnything =
+        w.writeSystem || w.writeFactions || w.stationsToWrite.length > 0 || w.marketsToWrite.length > 0;
+      if (wroteAnything) {
+        wroteSystems += 1;
+        if (!w.sysNewer && (w.writeFactions || w.stationsToWrite.length > 0 || w.marketsToWrite.length > 0)) {
+          stats.gapFills += 1;
+        }
+      }
+    }
+    for (const s of stEntries) {
+      stationUpdatedMs.set(s.marketId, s.ms);
+    }
+    for (const m of writtenMarkets) {
+      marketUpdatedMs.set(m.marketId, m.ms);
+    }
+
+    stats.systems += wroteSystems;
+    stats.factionRows += presMap.size;
+    stats.stations += stEntries.length;
+    stats.marketRows += mPh.length;
+    return wroteSystems;
   } catch (err) {
     await conn.rollback();
     throw err;
@@ -564,26 +796,29 @@ async function importSystem(sys, rawJson, opts, cutoffMs, stats) {
 }
 
 async function* streamJsonLines(readable) {
-  let rest = '';
-  for await (const chunk of readable) {
-    rest += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+  let leftover = null;
+  for await (const rawChunk of readable) {
+    const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+    const buf = leftover && leftover.length > 0 ? Buffer.concat([leftover, chunk]) : chunk;
     let start = 0;
     while (true) {
-      const idx = rest.indexOf('\n', start);
+      const idx = buf.indexOf(10, start);
       if (idx === -1) break;
-      let line = rest.slice(start, idx).trim();
+      let line = buf.toString('utf8', start, idx).trim();
       if (line.endsWith(',')) line = line.slice(0, -1).trimEnd();
       if (line.length > 0 && line !== '[' && line !== ']' && line.startsWith('{')) {
         yield line;
       }
       start = idx + 1;
     }
-    rest = start > 0 ? rest.slice(start) : rest;
+    leftover = start < buf.length ? Buffer.from(buf.subarray(start)) : null;
   }
-  let tail = rest.trim();
-  if (tail.endsWith(',')) tail = tail.slice(0, -1).trimEnd();
-  if (tail.length > 0 && tail !== '[' && tail !== ']' && tail.startsWith('{')) {
-    yield tail;
+  if (leftover && leftover.length > 0) {
+    let tail = leftover.toString('utf8').trim();
+    if (tail.endsWith(',')) tail = tail.slice(0, -1).trimEnd();
+    if (tail.length > 0 && tail !== '[' && tail !== ']' && tail.startsWith('{')) {
+      yield tail;
+    }
   }
 }
 
@@ -676,13 +911,28 @@ function resolveDumpFromDir(dir, source) {
   return newestPath;
 }
 
-async function openInputStream(opts) {
+function formatEta(totalSec) {
+  const s = Math.max(0, Math.round(totalSec));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const remS = s % 60;
+  if (m < 60) return `${m}m${String(remS).padStart(2, '0')}s`;
+  const h = Math.floor(m / 60);
+  const remM = m % 60;
+  return `${h}h${String(remM).padStart(2, '0')}m`;
+}
+
+async function openInputStream(opts, progress) {
   if (opts.file) {
     if (!fs.existsSync(opts.file)) {
       throw new Error(`Local dump not found: ${opts.file}`);
     }
-    console.log(`[Seed] Reading local file: ${opts.file}`);
+    progress.totalBytes = fs.statSync(opts.file).size;
+    console.log(`[Seed] Reading local file: ${opts.file} (${(progress.totalBytes / (1024 * 1024)).toFixed(1)} MB)`);
     const fileStream = fs.createReadStream(opts.file, { highWaterMark: 4 * 1024 * 1024 });
+    fileStream.on('data', (chunk) => {
+      progress.bytesRead += chunk.length;
+    });
     return opts.file.endsWith('.gz')
       ? fileStream.pipe(zlib.createGunzip({ chunkSize: 1024 * 1024 }))
       : fileStream;
@@ -699,23 +949,45 @@ async function openInputStream(opts) {
   if (!res.ok || !res.body) {
     throw new Error(`Failed to fetch Spansh dump: HTTP ${res.status}`);
   }
-  return Readable.fromWeb(res.body).pipe(zlib.createGunzip({ chunkSize: 1024 * 1024 }));
+  const contentLength = Number(res.headers.get('content-length') ?? 0);
+  if (contentLength > 0) progress.totalBytes = contentLength;
+  const bodyStream = Readable.fromWeb(res.body);
+  bodyStream.on('data', (chunk) => {
+    progress.bytesRead += chunk.length;
+  });
+  return bodyStream.pipe(zlib.createGunzip({ chunkSize: 1024 * 1024 }));
 }
 
 const POP_RE = /"population":\s*[1-9]/;
 const DATE_RE = /"date":\s*"([^"]+)"/;
 
-async function importWithRetry(sys, rawObj, opts, cutoffMs, stats) {
+async function flushBatchWithRetry(batch, opts, stats) {
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     try {
-      return await importSystem(sys, rawObj, opts, cutoffMs, stats);
+      return await flushBatch(batch, opts, stats);
     } catch (err) {
       const retryable = err?.code === 'ER_LOCK_DEADLOCK' || err?.code === 'ER_LOCK_WAIT_TIMEOUT';
-      if (!retryable || attempt === 3) throw err;
-      await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
+      if (retryable && attempt < 3) {
+        await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
+        continue;
+      }
+      if (batch.length > 1) {
+        for (const item of batch) {
+          try {
+            await flushBatch([item], opts, stats);
+          } catch (singleErr) {
+            stats.errors += 1;
+            if (stats.errors <= 5) {
+              console.error('[Seed] Entry error:', singleErr.message);
+            }
+          }
+        }
+        return 0;
+      }
+      throw err;
     }
   }
-  return false;
+  return 0;
 }
 
 async function main() {
@@ -726,56 +998,104 @@ async function main() {
       `[Seed] Warning: --concurrency=${opts.concurrency} exceeds DB_POOL_LIMIT=${poolLimit}`
     );
   }
-  await initDatabase();
-  await warmCaches();
-
-  const cutoffMs = opts.days > 0 ? Date.now() - opts.days * 24 * 60 * 60 * 1000 : 0;
-  const stats = {
-    scanned: 0,
-    systems: 0,
-    stations: 0,
-    marketRows: 0,
-    factionRows: 0,
-    newFactions: 0,
-    errors: 0,
-    skipped: { unpopulated: 0, old: 0, unchanged: 0, invalid: 0 },
-  };
-  const fmtSkip = () =>
-    `skipped: ${stats.skipped.unpopulated} unpopulated, ${stats.skipped.old} too old, ${stats.skipped.unchanged} unchanged, ${stats.skipped.invalid} invalid`;
-  const startedAt = Date.now();
-
   if (!opts.file && opts.dir) {
     opts.file = resolveDumpFromDir(opts.dir, opts.source);
     console.log(`[Seed] Using local dump: ${opts.file}`);
   }
 
-  const stream = await openInputStream(opts);
+  const progress = { bytesRead: 0, totalBytes: 0 };
+  const [, stream] = await Promise.all([
+    initDatabase().then(() => warmCaches()),
+    openInputStream(opts, progress),
+  ]);
+
+  const stats = {
+    scanned: 0,
+    systems: 0,
+    gapFills: 0,
+    stations: 0,
+    marketRows: 0,
+    factionRows: 0,
+    newFactions: 0,
+    errors: 0,
+    skipped: { unpopulated: 0, upToDate: 0, invalid: 0 },
+  };
+  const fmtSkip = () =>
+    `skipped: ${stats.skipped.unpopulated} unpopulated, ${stats.skipped.upToDate} up-to-date, ${stats.skipped.invalid} invalid`;
+  const startedAt = Date.now();
   const objectStream =
     opts.scanner === 'brace' ? streamTopLevelJsonObjectsBrace(stream) : streamJsonLines(stream);
   const inFlight = new Set();
+  let pendingBatch = [];
+  let pendingMarketRows = 0;
+  const isTty = Boolean(process.stdout.isTTY);
+  let lastProgressAt = 0;
+  let hasInlineProgress = false;
+
+  const clearProgressLine = () => {
+    if (hasInlineProgress) {
+      process.stdout.write('\n');
+      hasInlineProgress = false;
+    }
+  };
+
+  const maybePrintProgress = (force = false) => {
+    if (opts.quiet) return;
+    const now = Date.now();
+    const pctTag =
+      progress.totalBytes > 0 && progress.bytesRead > 0
+        ? (() => {
+            const pct = Math.min(100, (progress.bytesRead / progress.totalBytes) * 100);
+            const elapsed = (now - startedAt) / 1000;
+            const etaSec = (elapsed * (progress.totalBytes - progress.bytesRead)) / progress.bytesRead;
+            return `${pct.toFixed(1)}% ETA ${formatEta(etaSec)} | `;
+          })()
+        : '';
+    if (isTty) {
+      if (!force && now - lastProgressAt < 1000) return;
+      lastProgressAt = now;
+      const elapsedSec = Math.max(1, Math.round((now - startedAt) / 1000));
+      const rate = Math.round(stats.scanned / elapsedSec);
+      const line = `[Seed] ${pctTag}${stats.scanned} (${rate}/s) | +${stats.systems} sys (${stats.gapFills} gap) | +${stats.factionRows} pres | +${stats.stations} stn | +${stats.marketRows} mkt | ${fmtSkip()} (${elapsedSec}s)`;
+      const maxCols = Math.max(40, (process.stdout.columns || 120) - 1);
+      process.stdout.write(`\r\x1b[K${line.slice(0, maxCols)}`);
+      hasInlineProgress = true;
+    } else if (force || stats.scanned % 25000 === 0) {
+      lastProgressAt = now;
+      const elapsedSec = Math.max(1, Math.round((now - startedAt) / 1000));
+      console.log(
+        `[Seed] ${pctTag}Scanned ${stats.scanned} | Imported ${stats.systems} systems (${stats.gapFills} gap-filled), ${stats.factionRows} faction presences (${stats.newFactions} new/updated factions), ${stats.stations} stations, ${stats.marketRows} market rows | ${fmtSkip()} (${elapsedSec}s)`
+      );
+    }
+  };
+
+  const dispatchBatch = async (batchToRun) => {
+    const p = flushBatchWithRetry(batchToRun, opts, stats)
+      .catch((err) => {
+        stats.errors += 1;
+        if (stats.errors <= 5) {
+          clearProgressLine();
+          console.error('[Seed] Entry error:', err.message);
+        }
+      })
+      .finally(() => {
+        inFlight.delete(p);
+      });
+    inFlight.add(p);
+    if (inFlight.size >= opts.concurrency) {
+      await Promise.race(inFlight);
+    }
+  };
 
   for await (const rawObj of objectStream) {
     stats.scanned += 1;
-    if (stats.scanned % 1000 === 0) {
-      const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
-      console.log(
-        `[Seed] Scanned ${stats.scanned} | Imported ${stats.systems} systems, ${stats.factionRows} faction presences (${stats.newFactions} new/updated factions), ${stats.stations} stations, ${stats.marketRows} market rows | ${fmtSkip()} (${elapsedSec}s)`
-      );
+    if (stats.scanned % 500 === 0) {
+      maybePrintProgress();
     }
 
-    if (!POP_RE.test(rawObj)) {
+    if (opts.populatedOnly && !POP_RE.test(rawObj)) {
       stats.skipped.unpopulated += 1;
       continue;
-    }
-    if (cutoffMs > 0) {
-      const dateMatch = DATE_RE.exec(rawObj.slice(0, 2000));
-      if (dateMatch) {
-        const ms = normalizeDate(dateMatch[1]).getTime();
-        if (Number.isFinite(ms) && ms < cutoffMs) {
-          stats.skipped.old += 1;
-          continue;
-        }
-      }
     }
 
     let sys;
@@ -784,35 +1104,41 @@ async function main() {
     } catch (err) {
       stats.errors += 1;
       if (stats.errors <= 5) {
+        clearProgressLine();
         console.error('[Seed] Entry error:', err.message);
       }
       continue;
     }
 
-    const p = importWithRetry(sys, rawObj, opts, cutoffMs, stats)
-      .catch((err) => {
-        stats.errors += 1;
-        if (stats.errors <= 5) {
-          console.error('[Seed] Entry error:', err.message);
-        }
-      })
-      .finally(() => {
-        inFlight.delete(p);
-      });
-    inFlight.add(p);
+    const work = prepareSystemWork(sys, rawObj, opts, stats);
+    if (!work) continue;
 
-    if (inFlight.size >= opts.concurrency) {
-      await Promise.race(inFlight);
+    pendingBatch.push(work);
+    pendingMarketRows += work.commodityItems.length;
+
+    const hitLimit = opts.limit > 0 && stats.systems + pendingBatch.length >= opts.limit;
+    if (hitLimit || pendingBatch.length >= opts.batchSize || pendingMarketRows >= 12000) {
+      const batchToRun = pendingBatch;
+      pendingBatch = [];
+      pendingMarketRows = 0;
+      await dispatchBatch(batchToRun);
     }
 
-    if (opts.limit > 0 && stats.systems >= opts.limit) {
+    if (hitLimit || (opts.limit > 0 && stats.systems >= opts.limit)) {
+      clearProgressLine();
       console.log(`[Seed] Reached --limit=${opts.limit}, stopping early.`);
       stream.destroy();
       break;
     }
   }
 
+  if (pendingBatch.length > 0) {
+    await dispatchBatch(pendingBatch);
+    pendingBatch = [];
+  }
+
   await Promise.allSettled([...inFlight]);
+  clearProgressLine();
 
   console.log('[Seed] Updating faction system_count totals...');
   await pool.query(
@@ -825,7 +1151,7 @@ async function main() {
 
   const totalSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
   console.log(
-    `[Seed] Done in ${totalSec}s — ${stats.systems} systems, ${stats.factionRows} faction presences (${stats.newFactions} new/updated factions), ${stats.stations} stations/carriers, ${stats.marketRows} market rows | ${fmtSkip()} | ${stats.errors} errors`
+    `[Seed] Done in ${totalSec}s — ${stats.systems} systems (${stats.gapFills} gap-filled), ${stats.factionRows} faction presences (${stats.newFactions} new/updated factions), ${stats.stations} stations/carriers, ${stats.marketRows} market rows | ${fmtSkip()} | ${stats.errors} errors`
   );
   await pool.end();
 }

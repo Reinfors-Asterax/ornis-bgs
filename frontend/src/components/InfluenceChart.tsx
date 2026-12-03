@@ -402,8 +402,8 @@ export function InfluenceChart({
           const snap = activeTime !== null ? s.getAtTime(activeTime) : null;
           const val = snap ? snap.inf : s.latestInf;
           const delta = snap ? snap.delta : s.totalDelta;
-          const deltaStr =
-            Math.abs(delta) >= 0.05 ? `${delta > 0 ? '+' : ''}${delta.toFixed(1)}%` : '0.0%';
+          const hasDelta = Math.abs(delta) >= 0.05;
+          const deltaStr = hasDelta ? `${delta > 0 ? '+' : ''}${delta.toFixed(1)}%` : null;
 
           return (
             <button
@@ -418,16 +418,17 @@ export function InfluenceChart({
               <span className="mono" style={{ fontWeight: 500 }}>
                 {val.toFixed(1)}%
               </span>
-              <span
-                className="mono"
-                style={{
-                  fontSize: '0.74rem',
-                  color:
-                    delta > 0.05 ? 'var(--ok)' : delta < -0.05 ? 'var(--err)' : 'var(--text-3)',
-                }}
-              >
-                {deltaStr}
-              </span>
+              {deltaStr ? (
+                <span
+                  className="mono"
+                  style={{
+                    fontSize: '0.74rem',
+                    color: delta > 0 ? 'var(--ok)' : 'var(--err)',
+                  }}
+                >
+                  {deltaStr}
+                </span>
+              ) : null}
             </button>
           );
         })}
