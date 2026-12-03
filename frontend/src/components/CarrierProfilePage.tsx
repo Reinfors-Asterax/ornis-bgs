@@ -295,6 +295,40 @@ export function CarrierProfilePage({
         </section>
       ) : null}
 
+      {detail.jump_history && detail.jump_history.length > 0 ? (
+        <section className="dash-panel" aria-label="Carrier jump log">
+          <div className="dash-panel-head">
+            <h2 className="dash-panel-title" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+              <Navigation size={15} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+              <span>Jump History</span>
+            </h2>
+            <span className="mono muted" style={{ fontSize: '0.78rem' }}>
+              Last {detail.jump_history.length} systems
+            </span>
+          </div>
+          <div className="dash-market-list">
+            {detail.jump_history.map((j, idx) => (
+              <div key={`${j.system_address}-${idx}`} className="dash-market-row">
+                <div className="dash-market-name">
+                  <MapPin size={13} className="muted" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className="link-btn"
+                    style={{ fontWeight: 600 }}
+                    onClick={() => onInspectSystem(j.system_address)}
+                  >
+                    {j.system_name}
+                  </button>
+                </div>
+                <span className="mono muted" style={{ fontSize: '0.78rem' }} title={formatUtcTime(j.jumped_at)}>
+                  {formatRelativeTime(j.jumped_at)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
       <section className="dash-panel" aria-label="Live commodity market">
         <div className="dash-panel-head">
           <h2 className="dash-panel-title">Live Commodity Market</h2>

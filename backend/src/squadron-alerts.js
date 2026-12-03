@@ -94,7 +94,14 @@ function hasState(faction, target) {
   return false;
 }
 
-export function evaluateAlertsFromRows(system, factions, conflicts, watchedFaction = '', opts = {}) {
+export function evaluateAlertsFromRows(
+  system,
+  factions,
+  conflicts,
+  watchedFaction = '',
+  opts = {},
+  deltaByFaction = null
+) {
   const checkConflicts = opts.alert_conflicts !== undefined ? Boolean(opts.alert_conflicts) : true;
   const checkExpansion = opts.alert_expansion !== undefined ? Boolean(opts.alert_expansion) : true;
   const checkRetreat = opts.alert_retreat !== undefined ? Boolean(opts.alert_retreat) : true;
@@ -104,20 +111,22 @@ export function evaluateAlertsFromRows(system, factions, conflicts, watchedFacti
     !watchedLower || String(name || '').toLowerCase().includes(watchedLower);
 
   const alerts = [];
+  const activeConflictFactions = new Set();
 
-  if (checkConflicts) {
-    for (const c of conflicts) {
-      const statusLower = String(c.status || '').toLowerCase();
-      if (statusLower === 'ended' || statusLower === 'concluded') continue;
-      if (!matchesWatched(c.faction1_name) && !matchesWatched(c.faction2_name)) continue;
-      const typeLabel = c.war_type || 'Conflict';
-      const statusLabel = c.status ? c.status[0].toUpperCase() + c.status.slice(1) : 'Active';
-      alerts.push({
-        kind: 'conflict',
-        severity: statusLower === 'active' ? 'critical' : 'high',
-        summary: `${typeLabel} (${statusLabel} ${c.faction1_won_days}-${c.faction2_won_days}): ${c.faction1_name} vs ${c.faction2_name}`,
-      });
-    }
+  for (const c of conflicts) {
+    const statusLower = String(c.status || '').toLowerCase();
+    if (statusLower === 'ended' || statusLower === 'concluded') continue;
+    activeConflictFactions.add(String(c.faction1_name || '').toLowerCase());
+    activeConflictFactions.add(String(c.faction2_name || '').toLowerCase());
+    if (!checkConflicts) continue;
+    if (!matchesWatched(c.faction1_name) && !matchesWatched(c.faction2_name)) continue;
+    const typeLabel = c.war_type || 'Conflict';
+    const statusLabel = c.status ? c.status[0].toUpperCase() + c.status.slice(1) : 'Active';
+    alerts.push({
+      kind: 'conflict',
+      severity: statusLower === 'active' ? 'critical' : 'high',
+      summary: `${typeLabel} (${statusLabel} ${c.faction1_won_days}-${c.faction2_won_days}): ${c.faction1_name} vs ${c.faction2_name}`,
+    });
   }
 
   for (const f of factions) {
@@ -148,6 +157,17 @@ export function evaluateAlertsFromRows(system, factions, conflicts, watchedFacti
         summary: `${f.name} at ${pct} — ${tag}`,
       });
     }
+
+    if (deltaByFaction && !activeConflictFactions.has(String(f.name || '').toLowerCase())) {
+      const delta = deltaByFaction.get(Number(f.faction_id));
+      if (delta !== undefined && delta <= -0.05) {
+        alerts.push({
+          kind: 'anomaly',
+          severity: 'critical',
+          summary: `${f.name} dropped ${(delta * 100).toFixed(1)}% (now ${pct}) — Possible BGS Attack`,
+        });
+      }
+    }
   }
 
   const alertHash =
@@ -168,7 +188,7 @@ export function evaluateAlertsFromRows(system, factions, conflicts, watchedFacti
 }
 
 export async function fetchSystemBgsSnapshot(systemAddress) {
-  const [[sysRows], [facRows], [conRows]] = await Promise.all([
+  const [[sysRows], [facRows], [conRows], [histRows]] = await Promise.all([
     pool.query(
       `SELECT s.system_address, s.name, s.controlling_faction_id, s.updated_at, f.name AS controlling_faction
          FROM systems s
@@ -194,20 +214,51 @@ export async function fetchSystemBgsSnapshot(systemAddress) {
         WHERE c.system_address = ?`,
       [systemAddress]
     ),
+    pool.query(
+      `SELECT faction_id, influence, recorded_at
+         FROM faction_history
+        WHERE system_address = ?
+          AND recorded_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 72 HOUR)
+        ORDER BY faction_id ASC, recorded_at DESC
+        LIMIT 80`,
+      [systemAddress]
+    ),
   ]);
 
   if (!sysRows.length) return null;
+
+  const deltaByFaction = new Map();
+  const seen = new Map();
+  for (const h of histRows) {
+    const fid = Number(h.faction_id);
+    if (!seen.has(fid)) {
+      seen.set(fid, Number(h.influence));
+    } else if (!deltaByFaction.has(fid)) {
+      const latestInf = seen.get(fid);
+      const prevInf = Number(h.influence);
+      deltaByFaction.set(fid, Number((latestInf - prevInf).toFixed(6)));
+    }
+  }
+
   return {
     system: sysRows[0],
     factions: facRows,
     conflicts: conRows,
+    deltaByFaction,
   };
 }
 
 export async function evaluateSystemBgsAlerts(systemAddress, watchedFaction = '', opts = {}) {
   const snap = await fetchSystemBgsSnapshot(systemAddress);
   if (!snap) return null;
-  return evaluateAlertsFromRows(snap.system, snap.factions, snap.conflicts, watchedFaction, opts);
+  return evaluateAlertsFromRows(
+    snap.system,
+    snap.factions,
+    snap.conflicts,
+    watchedFaction,
+    opts,
+    snap.deltaByFaction
+  );
 }
 
 export function buildPinnedSystemAlertEmbed(squadron, pin, evaluation, origin) {
@@ -286,7 +337,8 @@ export async function checkSquadronPinnedAlerts(systemAddress, updatedFactionIds
               snap.factions,
               snap.conflicts,
               pin.watched_faction,
-              pin
+              pin,
+              snap.deltaByFaction
             );
             if (evaluation.alerts.length === 0) {
               if (pin.last_alert_hash) {

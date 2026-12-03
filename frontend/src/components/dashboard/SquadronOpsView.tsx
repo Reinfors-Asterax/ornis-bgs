@@ -159,6 +159,7 @@ export function SquadronOpsView({ user }: SquadronOpsViewProps) {
   const [draftTickDigest, setDraftTickDigest] = useState(true);
   const [sendingDigest, setSendingDigest] = useState(false);
   const [settingsBusy, setSettingsBusy] = useState<string | null>(null);
+  const [latestTick, setLatestTick] = useState<string | null>(null);
 
   const syncDraftsFromSnapshot = useCallback((snapshot: SquadronMeResponse) => {
     if (!snapshot.squadron) return;
@@ -193,6 +194,12 @@ export function SquadronOpsView({ user }: SquadronOpsViewProps) {
 
   useEffect(() => {
     void loadSquadron(true);
+    fetch('/api/stats')
+      .then((r) => (r.ok ? (r.json() as Promise<{ latestTick?: string | null }>) : null))
+      .then((j) => {
+        if (j?.latestTick) setLatestTick(j.latestTick);
+      })
+      .catch(() => {});
   }, [loadSquadron]);
 
   useEffect(() => {
@@ -876,6 +883,19 @@ export function SquadronOpsView({ user }: SquadronOpsViewProps) {
     pinnedFactions.reduce((sum, p) => sum + p.alerts.length, 0);
   const pinnedSystemAddrs = new Set(pinnedSystems.map((p) => p.system_address));
   const pinnedFactionIds = new Set(pinnedFactions.map((p) => p.faction_id));
+  const warRoomAlerts = [
+    ...pinnedFactions.flatMap((pf) =>
+      pf.alerts
+        .filter((a) => a.kind === 'conflict')
+        .map((a) => ({ label: pf.faction_name, summary: a.summary }))
+    ),
+    ...pinnedSystems.flatMap((ps) =>
+      ps.alerts
+        .filter((a) => a.kind === 'conflict')
+        .map((a) => ({ label: ps.system_name, summary: a.summary }))
+    ),
+  ];
+  const latestTickMs = latestTick ? new Date(latestTick).getTime() : 0;
   const myMember = members.find((m) => Number(m.user_id) === Number(user.id));
 
   return (
@@ -1582,6 +1602,23 @@ export function SquadronOpsView({ user }: SquadronOpsViewProps) {
           ) : null}
 
           <section className="dash-panel" style={{ gap: '12px' }}>
+            {warRoomAlerts.length > 0 ? (
+              <div
+                className="dash-promo-box"
+                style={{ borderColor: 'var(--err)', gap: '6px' }}
+                role="status"
+              >
+                <strong style={{ fontSize: '0.86rem', color: 'var(--err)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  <AlertTriangle size={14} aria-hidden="true" />
+                  <span>Conflict War Room ({warRoomAlerts.length} Active / Pending)</span>
+                </strong>
+                {warRoomAlerts.slice(0, 5).map((w, idx) => (
+                  <div key={`war-${idx}`} style={{ fontSize: '0.8rem' }}>
+                    <strong>{w.label}:</strong> {w.summary}
+                  </div>
+                ))}
+              </div>
+            ) : null}
             <div
               style={{
                 display: 'flex',
@@ -1770,6 +1807,16 @@ export function SquadronOpsView({ user }: SquadronOpsViewProps) {
                             All factions
                           </span>
                         )}
+                        {latestTickMs > 0 &&
+                        (!pin.system_updated_at ||
+                          new Date(pin.system_updated_at).getTime() < latestTickMs) ? (
+                          <span
+                            className="state-pill state-warn"
+                            title="EDDN data is older than the latest Galaxy Tick"
+                          >
+                            Needs Scout
+                          </span>
+                        ) : null}
                       </div>
                       <span className="muted mono" style={{ fontSize: '0.74rem' }}>
                         {pin.system_updated_at

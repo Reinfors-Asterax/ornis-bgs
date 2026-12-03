@@ -115,6 +115,7 @@ async function isSchemaUpToDate() {
       `SELECT 1 FROM
          (SELECT system_count FROM factions LIMIT 0) _f,
          (SELECT is_carrier FROM stations LIMIT 0) _s,
+         (SELECT power, power_state FROM systems LIMIT 0) _sys,
          (SELECT discord_webhook_url, discord_notify_jumps, discord_alerts, carrier_image_url FROM carrier_settings LIMIT 0) _cs,
          (SELECT fuel_level FROM carrier_eddn_meta LIMIT 0) _cem,
          (SELECT verified_via FROM carrier_claims LIMIT 0) _cc,
@@ -123,7 +124,8 @@ async function isSchemaUpToDate() {
          (SELECT id, discord_tick_digest FROM squadrons LIMIT 0) _sq,
          (SELECT id FROM squadron_bgs_ops LIMIT 0) _sqo,
          (SELECT id FROM squadron_pinned_systems LIMIT 0) _sqp,
-         (SELECT id FROM squadron_pinned_factions LIMIT 0) _sqpf
+         (SELECT id FROM squadron_pinned_factions LIMIT 0) _sqpf,
+         (SELECT id FROM carrier_jump_history LIMIT 0) _cjh
        LIMIT 0`
     );
     return true;
@@ -174,6 +176,8 @@ export async function initDatabase() {
     ensureColumn('carrier_eddn_meta', 'cargo_capacity', 'INT UNSIGNED DEFAULT NULL'),
     ensureColumn('carrier_claims', 'verified_via', "VARCHAR(16) NOT NULL DEFAULT 'legacy'"),
     ensureColumn('squadrons', 'discord_tick_digest', 'TINYINT(1) NOT NULL DEFAULT 1'),
+    ensureColumn('systems', 'power', 'VARCHAR(40) DEFAULT NULL'),
+    ensureColumn('systems', 'power_state', 'VARCHAR(32) DEFAULT NULL'),
   ]);
   await Promise.all([
     ensureIndex('factions', 'idx_factions_sys_count', 'system_count'),

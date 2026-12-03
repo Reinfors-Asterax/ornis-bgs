@@ -9,9 +9,10 @@ import {
   Link2,
   MessageSquare,
   Pin,
+  Radar,
   Swords,
 } from 'lucide-react';
-import type { FactionDetail, HistoryPoint } from '../types';
+import type { ExpansionTarget, FactionDetail, HistoryPoint } from '../types';
 import {
   formatCompactNumber,
   formatDelta,
@@ -58,8 +59,33 @@ export function FactionInspector({
   const [sortAsc, setSortAsc] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedDiscord, setCopiedDiscord] = useState(false);
+  const [expOpen, setExpOpen] = useState(false);
+  const [expTargets, setExpTargets] = useState<ExpansionTarget[]>([]);
+  const [expLoading, setExpLoading] = useState(false);
 
   const factionId = detail.faction.id;
+
+  useEffect(() => {
+    setExpOpen(false);
+    setExpTargets([]);
+  }, [factionId]);
+
+  async function toggleExpansionPredictor() {
+    const next = !expOpen;
+    setExpOpen(next);
+    if (next && expTargets.length === 0 && !expLoading) {
+      setExpLoading(true);
+      try {
+        const res = await fetch(`/api/factions/${factionId}/expansion-targets`);
+        if (res.ok) {
+          const json = (await res.json()) as { data?: ExpansionTarget[] };
+          setExpTargets(json.data ?? []);
+        }
+      } finally {
+        setExpLoading(false);
+      }
+    }
+  }
 
   useEffect(() => {
     setTab('overview');
@@ -418,6 +444,70 @@ export function FactionInspector({
               />
             </div>
           ) : null}
+
+          <div className="analytics-card" style={{ marginBlockStart: '12px' }}>
+            <div className="analytics-card-head">
+              <h2
+                className="analytics-card-title"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+              >
+                <Radar size={15} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                <span>Expansion Target Predictor (20 Ly)</span>
+              </h2>
+              <button
+                type="button"
+                className="btn btn-sm"
+                aria-expanded={expOpen}
+                onClick={() => void toggleExpansionPredictor()}
+              >
+                {expOpen ? 'Hide targets' : 'Predict targets'}
+              </button>
+            </div>
+            {expOpen ? (
+              expLoading ? (
+                <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.84rem' }}>
+                  Scanning nearby open systems...
+                </p>
+              ) : expTargets.length === 0 ? (
+                <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.84rem' }}>
+                  No inhabited systems with &lt; 7 factions found within 20 Ly of this faction.
+                </p>
+              ) : (
+                <div className="table-wrapper" style={{ marginBlockStart: '10px' }}>
+                  <table className="nearby-table">
+                    <thead>
+                      <tr>
+                        <th>Target System</th>
+                        <th>Distance</th>
+                        <th>From System</th>
+                        <th>Slots</th>
+                        <th>Controlling</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {expTargets.map((t) => (
+                        <tr key={t.system_address}>
+                          <td>
+                            <button
+                              type="button"
+                              className="link-btn"
+                              onClick={() => onSelectSystem(t.system_address)}
+                            >
+                              {t.name}
+                            </button>
+                          </td>
+                          <td className="mono">{t.distance_ly.toFixed(1)} Ly</td>
+                          <td>{t.from_system}</td>
+                          <td className="mono">{t.faction_count} / 7</td>
+                          <td>{t.controlling_faction ?? 'Uncontrolled'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )
+            ) : null}
+          </div>
         </>
       ) : null}
 

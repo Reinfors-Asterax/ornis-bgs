@@ -15,6 +15,7 @@ import type {
   Conflict,
   FactionDetail,
   FactionSummary,
+  MassacreHub,
   SystemDetail,
   SystemSummary,
   TickRecord,
@@ -29,7 +30,7 @@ import {
 import { SystemInspector } from './SystemInspector';
 import { FactionInspector } from './FactionInspector';
 
-type SearchMode = 'systems' | 'factions' | 'conflicts';
+type SearchMode = 'systems' | 'factions' | 'conflicts' | 'massacre';
 
 const BGS_STATES = [
   '',
@@ -72,6 +73,7 @@ const searchResultsCache = new Map<
     nearOriginName?: string | null;
     factions?: FactionSummary[];
     conflicts?: Conflict[];
+    massacreHubs?: MassacreHub[];
     hasMore: boolean;
     expiresAt: number;
   }
@@ -160,6 +162,7 @@ export function ExplorerPage({
   const [nearOriginName, setNearOriginName] = useState<string | null>(null);
   const [factionResults, setFactionResults] = useState<FactionSummary[]>([]);
   const [conflicts, setConflicts] = useState<Conflict[]>([]);
+  const [massacreHubs, setMassacreHubs] = useState<MassacreHub[]>([]);
   const [hasMore, setHasMore] = useState(initialSystems.length >= 24);
   const [loadingMore, setLoadingMore] = useState(false);
   const [resultsOpen, setResultsOpen] = useState(false);
@@ -425,7 +428,9 @@ export function ExplorerPage({
           ? `sys:${q.toLowerCase()}:${stateFilter}:${economyFilter}:${near.toLowerCase()}:${radiusLy || '30'}`
           : mode === 'factions'
             ? `fac:${q.toLowerCase()}`
-            : `conf:${q.toLowerCase()}:${conflictType}`;
+            : mode === 'massacre'
+              ? `mass:${(q || near || 'sol').toLowerCase()}:${radiusLy || '50'}`
+              : `conf:${q.toLowerCase()}:${conflictType}`;
 
       const cached = searchResultsCache.get(searchKey);
       if (cached && Date.now() < cached.expiresAt) {
@@ -434,6 +439,9 @@ export function ExplorerPage({
           setNearOriginName(cached.nearOriginName ?? null);
         } else if (mode === 'factions' && cached.factions) {
           setFactionResults(cached.factions);
+        } else if (mode === 'massacre' && cached.massacreHubs) {
+          setMassacreHubs(cached.massacreHubs);
+          setNearOriginName(cached.nearOriginName ?? null);
         } else if (mode === 'conflicts' && cached.conflicts) {
           setConflicts(cached.conflicts);
         }
@@ -492,6 +500,35 @@ export function ExplorerPage({
             hasMore: Boolean(json.hasMore),
             expiresAt: Date.now() + CLIENT_CACHE_TTL_MS,
           });
+        } else if (mode === 'massacre') {
+          const ref = q || near || 'Sol';
+          const params = new URLSearchParams({
+            near: ref,
+            radius: radiusLy || '50',
+            limit: '20',
+          });
+          const res = await fetch(`/api/systems/massacre?${params.toString()}`, {
+            signal: controller.signal,
+          });
+          if (!res.ok) throw new Error('Failed to load massacre hubs');
+          const json = (await res.json()) as {
+            data: MassacreHub[];
+            origin?: { name: string } | null;
+            error?: string;
+          };
+          setMassacreHubs(json.data ?? []);
+          setNearOriginName(json.origin?.name ?? ref);
+          setHasMore(false);
+          if (json.error) setError(json.error);
+          else {
+            if (searchResultsCache.size > 60) searchResultsCache.clear();
+            searchResultsCache.set(searchKey, {
+              massacreHubs: json.data ?? [],
+              nearOriginName: json.origin?.name ?? ref,
+              hasMore: false,
+              expiresAt: Date.now() + CLIENT_CACHE_TTL_MS,
+            });
+          }
         } else {
           const params = new URLSearchParams({ limit: '30', offset: '0' });
           if (q) params.set('q', q);
@@ -622,6 +659,19 @@ export function ExplorerPage({
             <strong className="num">{stats ? formatNumber(stats.activeConflicts) : '—'}</strong>
             <span className="muted">conflicts</span>
           </span>
+          {stats?.recentSystems15m !== undefined || stats?.recentMarkets15m !== undefined ? (
+            <>
+              <span className="ops-ribbon-sep" aria-hidden="true" />
+              <span className="ops-ribbon-stat" title="EDDN updates in the last 15 minutes">
+                <span className="muted">Pulse 15m:</span>
+                <strong className="num">{formatNumber(stats?.recentSystems15m ?? 0)}</strong>
+                <span className="muted">sys</span>
+                <span className="muted">/</span>
+                <strong className="num">{formatNumber(stats?.recentMarkets15m ?? 0)}</strong>
+                <span className="muted">mkts</span>
+              </span>
+            </>
+          ) : null}
         </div>
 
         <div style={{ position: 'relative' }}>
@@ -648,6 +698,17 @@ export function ExplorerPage({
                   UTC
                 </span>
               </div>
+              {stats?.latestTick ? (
+                <div
+                  className="muted mono"
+                  style={{ fontSize: '0.74rem', marginBlockEnd: '6px' }}
+                >
+                  Next est. tick:{' '}
+                  {formatRelativeTime(
+                    new Date(new Date(stats.latestTick).getTime() + 24 * 60 * 60 * 1000).toISOString()
+                  )}
+                </div>
+              ) : null}
               {ticksLoading ? (
                 <p className="muted" style={{ margin: '6px 0', fontSize: '0.8rem' }}>
                   Loading ticks...
@@ -711,6 +772,19 @@ export function ExplorerPage({
             >
               Conflicts
             </button>
+            <button
+              type="button"
+              role="tab"
+              className="seg-btn"
+              aria-selected={mode === 'massacre'}
+              onClick={() => {
+                setMode('massacre');
+                setNavTrail([]);
+                onClearSelection();
+              }}
+            >
+              Massacre Hubs
+            </button>
           </div>
 
           <div className="input-wrap" style={{ flex: 1, minInlineSize: '220px' }}>
@@ -723,7 +797,9 @@ export function ExplorerPage({
                   ? 'Search star system (e.g. Sol, Shinrarta Dezhra)...'
                   : mode === 'factions'
                     ? 'Search minor faction name...'
-                    : 'Search conflicts by system or faction...'
+                    : mode === 'massacre'
+                      ? 'Reference system for massacre hubs (default Sol)...'
+                      : 'Search conflicts by system or faction...'
               }
               aria-label={`Search ${mode}`}
               value={query}
@@ -1001,6 +1077,72 @@ export function ExplorerPage({
             onToggleWatch={onToggleWatchFaction}
             onSelectSystem={(addr) => navigateToSystem(addr, true)}
           />
+        ) : mode === 'massacre' ? (
+          <div className="inspector-card">
+            <div className="explorer-dir-head" style={{ marginBlockEnd: '12px' }}>
+              <div>
+                <h2 className="explorer-dir-title">
+                  Massacre Stacking Hubs near {nearOriginName || 'Sol'}
+                </h2>
+                <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.82rem' }}>
+                  Non-Anarchy systems within 10 Ly of a single inhabited Anarchy pirate system
+                  (ranked by faction count).
+                </p>
+              </div>
+            </div>
+            {searching ? (
+              <div className="skeleton-stack">
+                <div className="skeleton-line" />
+                <div className="skeleton-line" />
+              </div>
+            ) : massacreHubs.length === 0 ? (
+              <div className="detail-empty" style={{ minBlockSize: '220px' }}>
+                <Swords size={26} strokeWidth={1.5} aria-hidden="true" />
+                <p style={{ margin: 0 }}>
+                  No single-target massacre hubs found within {radiusLy || 50} Ly.
+                </p>
+              </div>
+            ) : (
+              <div className="explorer-dir-grid">
+                {massacreHubs.map((hub) => (
+                  <div
+                    key={hub.system_address}
+                    className="explorer-dir-card"
+                    style={{ cursor: 'default' }}
+                  >
+                    <div className="explorer-dir-card-top">
+                      <button
+                        type="button"
+                        className="link-btn explorer-dir-card-name"
+                        style={{ color: 'var(--text)', textAlign: 'left' }}
+                        onClick={() => navigateToSystem(hub.system_address, false)}
+                      >
+                        {hub.name}
+                      </button>
+                      <span className="state-pill state-ok mono">
+                        {hub.faction_count} factions
+                      </span>
+                    </div>
+                    <div className="explorer-dir-card-faction">
+                      Target:{' '}
+                      <button
+                        type="button"
+                        className="link-btn"
+                        onClick={() => navigateToSystem(hub.target_system.system_address, false)}
+                      >
+                        {hub.target_system.name}
+                      </button>{' '}
+                      <span className="mono muted">({hub.target_system.distance_ly} Ly)</span>
+                    </div>
+                    <div className="explorer-dir-card-meta muted">
+                      <span>{hub.distance_ly.toFixed(1)} Ly from {nearOriginName || 'origin'}</span>
+                      <span>{formatEdToken(hub.security) || '—'}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         ) : mode === 'conflicts' ? (
           <div className="inspector-card">
             {searching && conflicts.length === 0 ? (

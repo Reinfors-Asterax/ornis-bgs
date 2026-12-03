@@ -1,7 +1,16 @@
 import { Router } from 'express';
 import { pool } from '../db.js';
 import { isNativeFaction } from '../native-faction.js';
-import { computeLastDeltas, escapeLike, getCached, parsePagination, resolveOriginSystem, setCached, setPublicCache } from '../lib/http.js';
+import {
+  computeLastDeltas,
+  escapeLike,
+  getCached,
+  padFilterSql,
+  parsePagination,
+  resolveOriginSystem,
+  setCached,
+  setPublicCache,
+} from '../lib/http.js';
 
 const router = Router();
 
@@ -25,18 +34,27 @@ router.get('/api/stats', async (_req, res) => {
   }
 
   try {
-    const [[sysCount], [facCount], [conflictCount], [latestTick]] = await Promise.all([
-      pool.query('SELECT COUNT(*) AS total FROM systems'),
-      pool.query('SELECT COUNT(*) AS total FROM factions'),
-      pool.query("SELECT COUNT(*) AS total FROM conflicts WHERE status IN ('active', 'pending')"),
-      pool.query('SELECT tick_time FROM ticks ORDER BY tick_time DESC LIMIT 1'),
-    ]);
+    const [[sysCount], [facCount], [conflictCount], [latestTick], [recentSys], [recentMkt]] =
+      await Promise.all([
+        pool.query('SELECT COUNT(*) AS total FROM systems'),
+        pool.query('SELECT COUNT(*) AS total FROM factions'),
+        pool.query("SELECT COUNT(*) AS total FROM conflicts WHERE status IN ('active', 'pending')"),
+        pool.query('SELECT tick_time FROM ticks ORDER BY tick_time DESC LIMIT 1'),
+        pool.query(
+          'SELECT COUNT(*) AS total FROM systems WHERE updated_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 15 MINUTE)'
+        ),
+        pool.query(
+          'SELECT COUNT(DISTINCT market_id) AS total FROM station_markets WHERE updated_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 15 MINUTE)'
+        ),
+      ]);
 
     const payload = {
       systems: Number(sysCount[0]?.total ?? 0),
       factions: Number(facCount[0]?.total ?? 0),
       activeConflicts: Number(conflictCount[0]?.total ?? 0),
       latestTick: latestTick[0]?.tick_time ?? null,
+      recentSystems15m: Number(recentSys[0]?.total ?? 0),
+      recentMarkets15m: Number(recentMkt[0]?.total ?? 0),
     };
     statsCache = { data: payload, expiresAt: now + 60000 };
     setPublicCache(res, 30, 60);
@@ -153,7 +171,7 @@ router.get('/api/systems', async (req, res) => {
 
     const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
     const sql = `SELECT s.system_address, s.name, s.x, s.y, s.z, s.population, s.allegiance, s.government,
-                        s.security, s.economy, s.updated_at, f.name AS controlling_faction${selectDist}
+                        s.security, s.economy, s.power, s.power_state, s.updated_at, f.name AS controlling_faction${selectDist}
                  FROM systems s
                  LEFT JOIN factions f ON f.id = s.controlling_faction_id
                  ${whereSql}
@@ -184,6 +202,219 @@ router.get('/api/systems', async (req, res) => {
   } catch (err) {
     console.error('[API] /api/systems error:', err.message);
     res.status(500).json({ error: 'Failed to load systems' });
+  }
+});
+
+router.get('/api/systems/massacre', async (req, res) => {
+  const near = typeof req.query.near === 'string' && req.query.near.trim() ? req.query.near.trim() : 'Sol';
+  const radius = Math.min(Math.max(Number(req.query.radius ?? 50) || 50, 5), 120);
+  const { limit } = parsePagination(req.query, 20, 40);
+
+  const cacheKey = `massacre:${near.toLowerCase()}:${radius}:${limit}`;
+  const cached = getCached(cacheKey);
+  if (cached) {
+    setPublicCache(res, 20, 40);
+    return res.json(cached);
+  }
+
+  try {
+    const origin = await resolveOriginSystem(near);
+    if (!origin) {
+      return res.json({ data: [], origin: null, error: `Reference system "${near}" not found` });
+    }
+
+    // Find inhabited Anarchy systems near origin, then find non-Anarchy systems within 10 Ly with only that single Anarchy target
+    const [anarchyRows] = await pool.query(
+      `SELECT s.system_address, s.name, s.x, s.y, s.z, s.population,
+              ROUND(SQRT(POW(s.x - ?, 2) + POW(s.y - ?, 2) + POW(s.z - ?, 2)), 2) AS distance_ly
+         FROM systems s
+        WHERE s.population > 0
+          AND s.government = 'Anarchy'
+          AND s.x BETWEEN ? AND ?
+          AND s.y BETWEEN ? AND ?
+          AND s.z BETWEEN ? AND ?
+        HAVING distance_ly <= ?
+        ORDER BY distance_ly ASC
+        LIMIT 25`,
+      [
+        origin.x,
+        origin.y,
+        origin.z,
+        origin.x - radius,
+        origin.x + radius,
+        origin.y - radius,
+        origin.y + radius,
+        origin.z - radius,
+        origin.z + radius,
+        radius,
+      ]
+    );
+
+    if (anarchyRows.length === 0) {
+      const empty = {
+        origin: { system_address: String(origin.system_address), name: origin.name },
+        radius,
+        data: [],
+      };
+      setCached(cacheKey, empty, 20000);
+      setPublicCache(res, 20, 40);
+      return res.json(empty);
+    }
+
+    const [candidateRows] = await pool.query(
+      `SELECT s.system_address, s.name, s.x, s.y, s.z, s.population, s.security, s.allegiance,
+              f.name AS controlling_faction,
+              (SELECT COUNT(*) FROM faction_presence fp WHERE fp.system_address = s.system_address) AS faction_count,
+              ROUND(SQRT(POW(s.x - ?, 2) + POW(s.y - ?, 2) + POW(s.z - ?, 2)), 2) AS distance_ly
+         FROM systems s
+         LEFT JOIN factions f ON f.id = s.controlling_faction_id
+        WHERE s.population > 0
+          AND (s.government IS NULL OR s.government <> 'Anarchy')
+          AND s.x BETWEEN ? AND ?
+          AND s.y BETWEEN ? AND ?
+          AND s.z BETWEEN ? AND ?
+        HAVING distance_ly <= ?
+        ORDER BY faction_count DESC, s.population DESC
+        LIMIT 250`,
+      [
+        origin.x,
+        origin.y,
+        origin.z,
+        origin.x - radius - 10,
+        origin.x + radius + 10,
+        origin.y - radius - 10,
+        origin.y + radius + 10,
+        origin.z - radius - 10,
+        origin.z + radius + 10,
+        radius,
+      ]
+    );
+
+    const results = [];
+    for (const c of candidateRows) {
+      const nearbyAnarchy = [];
+      for (const a of anarchyRows) {
+        const dx = c.x - a.x;
+        const dy = c.y - a.y;
+        const dz = c.z - a.z;
+        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (dist <= 10.0) {
+          nearbyAnarchy.push({
+            system_address: String(a.system_address),
+            name: a.name,
+            distance_ly: Number(dist.toFixed(2)),
+          });
+        }
+      }
+      if (nearbyAnarchy.length === 1 && Number(c.faction_count ?? 0) >= 3) {
+        results.push({
+          system_address: String(c.system_address),
+          name: c.name,
+          controlling_faction: c.controlling_faction || null,
+          security: c.security || null,
+          population: Number(c.population ?? 0),
+          faction_count: Number(c.faction_count ?? 0),
+          distance_ly: Number(c.distance_ly),
+          target_system: nearbyAnarchy[0],
+        });
+      }
+    }
+
+    results.sort((a, b) => b.faction_count - a.faction_count || a.distance_ly - b.distance_ly);
+    const payload = {
+      origin: { system_address: String(origin.system_address), name: origin.name },
+      radius,
+      data: results.slice(0, limit),
+    };
+    setCached(cacheKey, payload, 30000);
+    setPublicCache(res, 20, 40);
+    res.json(payload);
+  } catch (err) {
+    console.error('[API] /api/systems/massacre error:', err.message);
+    res.status(500).json({ error: 'Failed to search massacre stacking hubs' });
+  }
+});
+
+router.get('/api/stations/services', async (req, res) => {
+  const near = typeof req.query.near === 'string' && req.query.near.trim() ? req.query.near.trim() : 'Sol';
+  const radius = Math.min(Math.max(Number(req.query.radius ?? 50) || 50, 1), 150);
+  const minPad = typeof req.query.minPad === 'string' ? req.query.minPad.trim().toUpperCase() : '';
+  const economy = typeof req.query.economy === 'string' ? req.query.economy.trim() : '';
+  const stationType = typeof req.query.stationType === 'string' ? req.query.stationType.trim() : '';
+  const includeCarriers = req.query.includeCarriers === 'true';
+  const { limit } = parsePagination(req.query, 25, 50);
+
+  const cacheKey = `services:${near.toLowerCase()}:${radius}:${minPad}:${economy.toLowerCase()}:${stationType.toLowerCase()}:${includeCarriers}:${limit}`;
+  const cached = getCached(cacheKey);
+  if (cached) {
+    setPublicCache(res, 15, 30);
+    return res.json(cached);
+  }
+
+  try {
+    const origin = await resolveOriginSystem(near);
+    if (!origin) {
+      return res.json({ data: [], origin: null, error: `Reference system "${near}" not found` });
+    }
+
+    const where = ['s.x BETWEEN ? AND ?', 's.y BETWEEN ? AND ?', 's.z BETWEEN ? AND ?'];
+    const distParams = [origin.x, origin.y, origin.z];
+    const whereParams = [
+      origin.x - radius,
+      origin.x + radius,
+      origin.y - radius,
+      origin.y + radius,
+      origin.z - radius,
+      origin.z + radius,
+    ];
+
+    if (!includeCarriers) {
+      where.push('st.is_carrier = 0');
+    }
+    const padSql = padFilterSql(minPad);
+    if (padSql) where.push(padSql);
+    if (economy) {
+      where.push('(st.economy LIKE ? OR s.economy LIKE ?)');
+      const pat = `%${escapeLike(economy)}%`;
+      whereParams.push(pat, pat);
+    }
+    if (stationType) {
+      where.push('st.station_type LIKE ?');
+      whereParams.push(`%${escapeLike(stationType)}%`);
+    }
+
+    const sql = `SELECT st.market_id, st.name, st.station_type, st.is_carrier, st.max_pad_size,
+                        st.distance_ls, COALESCE(st.economy, s.economy) AS economy, st.updated_at,
+                        s.system_address, s.name AS system_name, s.security,
+                        f.name AS controlling_faction,
+                        ROUND(SQRT(POW(s.x - ?, 2) + POW(s.y - ?, 2) + POW(s.z - ?, 2)), 2) AS distance_ly
+                   FROM stations st
+                   JOIN systems s ON s.system_address = st.system_address
+                   LEFT JOIN factions f ON f.id = st.controlling_faction_id
+                  WHERE ${where.join(' AND ')}
+                  HAVING distance_ly <= ?
+                  ORDER BY distance_ly ASC, COALESCE(st.distance_ls, 999999) ASC
+                  LIMIT ?`;
+
+    const [rows] = await pool.query(sql, [...distParams, ...whereParams, radius, limit]);
+    const payload = {
+      origin: { system_address: String(origin.system_address), name: origin.name },
+      radius,
+      data: rows.map((r) => ({
+        ...r,
+        market_id: String(r.market_id),
+        system_address: String(r.system_address),
+        is_carrier: Number(r.is_carrier ?? 0),
+        distance_ls: r.distance_ls !== null ? Number(r.distance_ls) : null,
+        distance_ly: Number(r.distance_ly),
+      })),
+    };
+    setCached(cacheKey, payload, 20000);
+    setPublicCache(res, 15, 30);
+    res.json(payload);
+  } catch (err) {
+    console.error('[API] /api/stations/services error:', err.message);
+    res.status(500).json({ error: 'Failed to search stations' });
   }
 });
 
@@ -473,6 +704,106 @@ router.get('/api/factions', async (req, res) => {
   } catch (err) {
     console.error('[API] /api/factions error:', err.message);
     res.status(500).json({ error: 'Failed to load factions' });
+  }
+});
+
+router.get('/api/factions/:id/expansion-targets', async (req, res) => {
+  const id = req.params.id;
+  if (!/^\d+$/.test(id)) {
+    return res.status(400).json({ error: 'Invalid faction id' });
+  }
+
+  const cacheKey = `expTargets:${id}`;
+  const cached = getCached(cacheKey);
+  if (cached) {
+    setPublicCache(res, 20, 40);
+    return res.json(cached);
+  }
+
+  try {
+    const [srcRows] = await pool.query(
+      `SELECT s.system_address, s.name, s.x, s.y, s.z
+         FROM faction_presence fp
+         JOIN systems s ON s.system_address = fp.system_address
+        WHERE fp.faction_id = ?
+        ORDER BY fp.influence DESC
+        LIMIT 40`,
+      [id]
+    );
+    if (srcRows.length === 0) {
+      return res.json({ data: [] });
+    }
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const s of srcRows) {
+      if (s.x < minX) minX = s.x;
+      if (s.x > maxX) maxX = s.x;
+      if (s.y < minY) minY = s.y;
+      if (s.y > maxY) maxY = s.y;
+      if (s.z < minZ) minZ = s.z;
+      if (s.z > maxZ) maxZ = s.z;
+    }
+
+    const [candRows] = await pool.query(
+      `SELECT s.system_address, s.name, s.x, s.y, s.z, s.population, s.security,
+              f.name AS controlling_faction,
+              (SELECT COUNT(*) FROM faction_presence fp2 WHERE fp2.system_address = s.system_address) AS faction_count
+         FROM systems s
+         LEFT JOIN factions f ON f.id = s.controlling_faction_id
+        WHERE s.population > 0
+          AND s.x BETWEEN ? AND ?
+          AND s.y BETWEEN ? AND ?
+          AND s.z BETWEEN ? AND ?
+          AND NOT EXISTS (
+            SELECT 1 FROM faction_presence fp3
+             WHERE fp3.system_address = s.system_address AND fp3.faction_id = ?
+          )
+        HAVING faction_count < 7
+        LIMIT 600`,
+      [minX - 20, maxX + 20, minY - 20, maxY + 20, minZ - 20, maxZ + 20, id]
+    );
+
+    const targets = [];
+    for (const c of candRows) {
+      let bestDist = Infinity;
+      let fromSystem = null;
+      for (const s of srcRows) {
+        const dx = c.x - s.x;
+        const dy = c.y - s.y;
+        const dz = c.z - s.z;
+        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (dist <= 20.0 && dist < bestDist) {
+          bestDist = dist;
+          fromSystem = s.name;
+        }
+      }
+      if (fromSystem) {
+        targets.push({
+          system_address: String(c.system_address),
+          name: c.name,
+          population: Number(c.population ?? 0),
+          security: c.security || null,
+          controlling_faction: c.controlling_faction || null,
+          faction_count: Number(c.faction_count ?? 0),
+          distance_ly: Number(bestDist.toFixed(2)),
+          from_system: fromSystem,
+        });
+      }
+    }
+
+    targets.sort((a, b) => a.distance_ly - b.distance_ly || a.faction_count - b.faction_count);
+    const payload = { data: targets.slice(0, 20) };
+    setCached(cacheKey, payload, 30000);
+    setPublicCache(res, 20, 40);
+    res.json(payload);
+  } catch (err) {
+    console.error('[API] /api/factions/:id/expansion-targets error:', err.message);
+    res.status(500).json({ error: 'Failed to predict expansion targets' });
   }
 });
 

@@ -347,9 +347,28 @@ async function ensureCarrierEddnMetaTable(conn) {
   eddnMetaTableReady = true;
 }
 
+async function getExistingStationSystemAddress(conn, marketId) {
+  const [rows] = await conn.execute(
+    'SELECT system_address FROM stations WHERE market_id = ? LIMIT 1',
+    [marketId]
+  );
+  return rows.length > 0 ? String(rows[0].system_address) : null;
+}
+
+async function recordCarrierJumpIfMoved(conn, prevSystemAddress, marketId, systemAddress, systemName, eventTime) {
+  if (!systemAddress || !systemName) return;
+  if (prevSystemAddress && String(prevSystemAddress) === String(systemAddress)) return;
+  await conn.execute(
+    `INSERT INTO carrier_jump_history (market_id, system_address, system_name, jumped_at)
+     VALUES (?, ?, ?, ?)`,
+    [marketId, systemAddress, String(systemName).slice(0, 128), eventTime]
+  );
+}
+
 async function upsertStation(conn, systemAddress, marketId, msg, eventTime) {
   if (!marketId || !msg.StationName) return;
   const carrier = isCarrierStation(msg.StationName, msg.StationType);
+  const prevSystemAddress = carrier ? await getExistingStationSystemAddress(conn, marketId) : null;
 
   const stationFactionName =
     typeof msg.StationFaction === 'string'
@@ -411,6 +430,14 @@ async function upsertStation(conn, systemAddress, marketId, msg, eventTime) {
   }
 
   if (carrier && msg.StarSystem) {
+    await recordCarrierJumpIfMoved(
+      conn,
+      prevSystemAddress,
+      marketId,
+      systemAddress,
+      msg.StarSystem,
+      eventTime
+    );
     void confirmCarrierArrivalFromEddn(marketId, msg.StarSystem);
   }
 }
@@ -518,6 +545,7 @@ async function processCommodityMessage(payload, rawText) {
     }
 
     await conn.beginTransaction();
+    const prevCarrierSystem = carrier ? await getExistingStationSystemAddress(conn, marketId) : null;
 
     await conn.execute(
       `INSERT INTO stations (
@@ -542,6 +570,14 @@ async function processCommodityMessage(payload, rawText) {
     );
 
     if (carrier && msg.systemName) {
+      await recordCarrierJumpIfMoved(
+        conn,
+        prevCarrierSystem,
+        marketId,
+        systemAddress,
+        msg.systemName,
+        eventTime
+      );
       void confirmCarrierArrivalFromEddn(marketId, msg.systemName);
     }
 
@@ -690,12 +726,17 @@ async function processBgsMessage(payload, rawText) {
     const controllingFactionId = controllingName
       ? (factionIdByName.get(controllingName) ?? null)
       : null;
+    const power = cleanEdToken(
+      msg.ControllingPower ||
+        (Array.isArray(msg.Powers) && msg.Powers.length === 1 ? msg.Powers[0] : null)
+    );
+    const powerState = cleanEdToken(msg.PowerplayState);
 
     await conn.execute(
       `INSERT INTO systems (
          system_address, name, x, y, z, population,
-         controlling_faction_id, allegiance, government, security, economy, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         controlling_faction_id, allegiance, government, security, economy, power, power_state, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
          name = VALUES(name),
          x = VALUES(x),
@@ -707,6 +748,8 @@ async function processBgsMessage(payload, rawText) {
          government = VALUES(government),
          security = VALUES(security),
          economy = VALUES(economy),
+         power = COALESCE(VALUES(power), power),
+         power_state = COALESCE(VALUES(power_state), power_state),
          updated_at = VALUES(updated_at)`,
       [
         systemAddress,
@@ -720,6 +763,8 @@ async function processBgsMessage(payload, rawText) {
         cleanEdToken(msg.SystemGovernment),
         cleanEdToken(msg.SystemSecurity),
         cleanEdToken(msg.SystemEconomy),
+        power,
+        powerState,
         eventTime,
       ]
     );

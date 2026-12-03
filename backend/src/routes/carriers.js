@@ -267,7 +267,7 @@ router.get('/api/carriers/:id', async (req, res) => {
 
     const c = carrierRows[0];
     await ensureCarrierSettingsTable();
-    const [marketRows, promoRows, settingsRows, eddnMetaRows] = await Promise.all([
+    const [marketRows, promoRows, settingsRows, eddnMetaRows, jumpHistoryRows] = await Promise.all([
       pool.query(
         `SELECT sm.commodity_id, c.symbol, c.name, sm.buy_price, sm.sell_price, sm.stock, sm.demand, sm.updated_at
          FROM station_markets sm
@@ -298,6 +298,14 @@ router.get('/api/carriers/:id', async (req, res) => {
       ),
       pool.query(
         'SELECT services, fuel_level, jump_range_curr, cargo_used, cargo_capacity FROM carrier_eddn_meta WHERE market_id = ? LIMIT 1',
+        [c.market_id]
+      ),
+      pool.query(
+        `SELECT system_address, system_name, jumped_at
+           FROM carrier_jump_history
+          WHERE market_id = ?
+          ORDER BY jumped_at DESC
+          LIMIT 15`,
         [c.market_id]
       ),
     ]);
@@ -368,6 +376,11 @@ router.get('/api/carriers/:id', async (req, res) => {
         ...p,
         id: Number(p.id),
         commodity_id: Number(p.commodity_id),
+      })),
+      jump_history: jumpHistoryRows[0].map((j) => ({
+        system_address: String(j.system_address),
+        system_name: j.system_name,
+        jumped_at: j.jumped_at,
       })),
     });
   } catch (err) {

@@ -5,6 +5,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Fuel,
   KeyRound,
   LogIn,
   MapPin,
@@ -25,6 +26,7 @@ import type {
   CarrierSettings,
   DashboardCarrier,
   EdmcTokenStatus,
+  MarketBestEntry,
   StationMarketItem,
 } from '../types';
 import { formatNumber, formatRelativeTime } from '../lib/format';
@@ -43,7 +45,21 @@ interface DashboardPageProps {
 }
 
 type DashView = 'carriers' | 'squadron' | 'account';
-type RightPanelTab = 'overrides' | 'promotions';
+type RightPanelTab = 'overrides' | 'promotions' | 'tools';
+
+const SERVICE_WEEKLY_UPKEEP: Record<string, number> = {
+  refuel: 1_500_000,
+  repair: 1_500_000,
+  rearm: 1_250_000,
+  shipyard: 6_500_000,
+  outfitting: 5_000_000,
+  universal_cartographics: 1_850_000,
+  vista_genomics: 1_500_000,
+  pioneer_supplies: 5_000_000,
+  redemption: 1_850_000,
+  bartender: 1_750_000,
+  black_market: 2_000_000,
+};
 
 const SERVICE_LABELS: Record<string, string> = {
   refuel: 'Refuel',
@@ -102,6 +118,9 @@ export function DashboardPage({
   const [verifyBusy, setVerifyBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [copiedApi, setCopiedApi] = useState(false);
+  const [tripLy, setTripLy] = useState('500');
+  const [tritiumStations, setTritiumStations] = useState<MarketBestEntry[]>([]);
+  const [tritiumLoading, setTritiumLoading] = useState(false);
 
   const [market, setMarket] = useState<StationMarketItem[]>([]);
   const [marketLoading, setMarketLoading] = useState(false);
@@ -1130,7 +1149,7 @@ export function DashboardPage({
                 </div>
               ) : (
                 <>
-              <div className="dash-seg-tabs" style={{ gridTemplateColumns: '1fr 1fr' }} role="tablist" aria-label="Carrier management">
+              <div className="dash-seg-tabs" style={{ gridTemplateColumns: '1fr 1fr 1fr' }} role="tablist" aria-label="Carrier management">
                 <button
                   type="button"
                   role="tab"
@@ -1150,6 +1169,16 @@ export function DashboardPage({
                 >
                   <Megaphone size={13} aria-hidden="true" />
                   <span>Promotions ({promotions.length})</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={rightTab === 'tools'}
+                  className={rightTab === 'tools' ? 'dash-seg-tab active' : 'dash-seg-tab'}
+                  onClick={() => setRightTab('tools')}
+                >
+                  <Fuel size={13} aria-hidden="true" />
+                  <span>Upkeep &amp; Tritium</span>
                 </button>
               </div>
 
@@ -1192,6 +1221,130 @@ export function DashboardPage({
                   onDelete={(id) => void deletePromotion(id)}
                   onSendPromotionDiscord={(id) => void sendToDiscord('promotion', id)}
                 />
+              ) : null}
+
+              {/* SUB-TAB 3: UPKEEP & TRITIUM PLANNER */}
+              {rightTab === 'tools' ? (
+                (() => {
+                  const activeSvcs =
+                    activeCarrier.eddn_services.length > 0
+                      ? activeCarrier.eddn_services
+                      : activeCarrier.settings.services;
+                  const weeklyUpkeep =
+                    5_000_000 +
+                    activeSvcs.reduce((sum, s) => sum + (SERVICE_WEEKLY_UPKEEP[s] ?? 0), 0);
+                  const cargoUsed = activeCarrier.telemetry?.cargo_used ?? 0;
+                  const tritPer500 = Math.ceil(5 + (500 * (cargoUsed + 25000)) / 200000);
+                  const dist = Math.max(0, Number(tripLy) || 0);
+                  const jumps = dist > 0 ? Math.ceil(dist / 500) : 0;
+                  const tripTrit = Math.ceil(5 + (dist * (cargoUsed + 25000)) / 200000);
+                  const depotFuel = activeCarrier.telemetry?.fuel_level ?? 0;
+                  const deficit = Math.max(0, tripTrit - depotFuel);
+
+                  async function findNearestTritium() {
+                    if (!activeCarrier) return;
+                    setTritiumLoading(true);
+                    try {
+                      const nearSys = activeCarrier.system_name || 'Sol';
+                      const res = await fetch(
+                        `/api/markets/best?commodity=tritium&mode=buy&near=${encodeURIComponent(nearSys)}&radius=120&minPad=L&minQty=100&limit=5`
+                      );
+                      if (res.ok) {
+                        const json = (await res.json()) as { data?: MarketBestEntry[] };
+                        setTritiumStations(json.data ?? []);
+                      }
+                    } finally {
+                      setTritiumLoading(false);
+                    }
+                  }
+
+                  return (
+                    <div className="dash-form">
+                      <div className="dash-promo-box" style={{ gap: '8px' }}>
+                        <strong style={{ fontSize: '0.88rem' }}>Weekly Upkeep Estimate</strong>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem' }}>
+                          <span className="muted">Core Hull + {activeSvcs.length} services</span>
+                          <strong className="mono">{formatNumber(weeklyUpkeep)} Cr / wk</strong>
+                        </div>
+                        <span className="muted" style={{ fontSize: '0.76rem' }}>
+                          Tritium per 500 Ly jump at {formatNumber(cargoUsed)} t cargo:{' '}
+                          <strong className="mono">{tritPer500} t</strong>
+                        </span>
+                      </div>
+
+                      <div className="dash-promo-box" style={{ gap: '10px' }}>
+                        <strong style={{ fontSize: '0.88rem' }}>Tritium Jump &amp; Refuel Planner</strong>
+                        <div className="dash-field-row" style={{ alignItems: 'flex-end' }}>
+                          <label className="dash-field">
+                            <span>Planned Trip Distance (Ly)</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={65000}
+                              className="api-param-input mono"
+                              value={tripLy}
+                              onChange={(e) => setTripLy(e.target.value)}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={tritiumLoading}
+                            onClick={() => void findNearestTritium()}
+                          >
+                            {tritiumLoading ? 'Searching...' : 'Find Nearest Tritium'}
+                          </button>
+                        </div>
+                        <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', fontSize: '0.82rem' }}>
+                          <span>
+                            <span className="muted">Jumps:</span>{' '}
+                            <strong className="mono">{jumps}</strong>
+                          </span>
+                          <span>
+                            <span className="muted">Est. Tritium:</span>{' '}
+                            <strong className="mono">{formatNumber(tripTrit)} t</strong>
+                          </span>
+                          <span>
+                            <span className="muted">Depot Deficit:</span>{' '}
+                            <strong
+                              className="mono"
+                              style={{ color: deficit > 0 ? 'var(--accent)' : 'var(--ok)' }}
+                            >
+                              {deficit > 0 ? `${formatNumber(deficit)} t needed` : 'Covered'}
+                            </strong>
+                          </span>
+                        </div>
+
+                        {tritiumStations.length > 0 ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', paddingBlockStart: '4px' }}>
+                            <span className="muted" style={{ fontSize: '0.75rem' }}>
+                              Nearest Large-Pad Tritium Sellers:
+                            </span>
+                            {tritiumStations.map((st) => (
+                              <div
+                                key={st.market_id}
+                                style={{
+                                  display: 'flex',
+                                  justifyContent: 'space-between',
+                                  fontSize: '0.78rem',
+                                  gap: '8px',
+                                }}
+                              >
+                                <span>
+                                  <strong>{st.station_name}</strong> ({st.system_name})
+                                </span>
+                                <span className="mono">
+                                  {formatNumber(st.buy_price)} Cr · {formatNumber(st.stock)}t ·{' '}
+                                  {st.distance_ly?.toFixed(1)} Ly
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })()
               ) : null}
                 </>
               )}

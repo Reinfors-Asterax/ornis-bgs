@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS systems (
   government VARCHAR(32) DEFAULT NULL,
   security VARCHAR(32) DEFAULT NULL,
   economy VARCHAR(32) DEFAULT NULL,
+  power VARCHAR(40) DEFAULT NULL,
+  power_state VARCHAR(32) DEFAULT NULL,
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (system_address),
   KEY idx_systems_name (name),
@@ -430,4 +432,17 @@ CREATE TABLE IF NOT EXISTS squadron_pinned_factions (
   CONSTRAINT fk_squadron_pfac_creator
     FOREIGN KEY (created_by_user_id) REFERENCES users (id)
     ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS carrier_jump_history (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  market_id BIGINT UNSIGNED NOT NULL,
+  system_address BIGINT UNSIGNED NOT NULL,
+  system_name VARCHAR(128) NOT NULL,
+  jumped_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  KEY idx_cjh_market_time (market_id, jumped_at),
+  CONSTRAINT fk_cjh_station
+    FOREIGN KEY (market_id) REFERENCES stations (market_id)
+    ON DELETE CASCADE
 ) ENGINE=InnoDB;

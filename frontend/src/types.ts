@@ -3,6 +3,8 @@ export interface BgsStats {
   factions: number;
   activeConflicts: number;
   latestTick: string | null;
+  recentSystems15m?: number;
+  recentMarkets15m?: number;
 }
 
 export interface SystemSummary {
@@ -16,6 +18,8 @@ export interface SystemSummary {
   government: string | null;
   security: string | null;
   economy: string | null;
+  power?: string | null;
+  power_state?: string | null;
   controlling_faction: string | null;
   distance_ly?: number;
   updated_at: string;
@@ -374,6 +378,11 @@ export interface CarrierPublicDetail {
   settings: CarrierSettings | null;
   market: StationMarketItem[];
   promotions: CarrierPromotion[];
+  jump_history?: {
+    system_address: string;
+    system_name: string;
+    jumped_at: string;
+  }[];
 }
 
 export interface DashboardCarrier {
@@ -463,9 +472,51 @@ export interface SquadronInfo {
 }
 
 export interface SquadronBgsAlert {
-  kind: 'conflict' | 'expansion' | 'retreat';
+  kind: 'conflict' | 'expansion' | 'retreat' | 'anomaly';
   severity: 'critical' | 'high';
   summary: string;
+}
+
+export interface ExpansionTarget {
+  system_address: string;
+  name: string;
+  population: number;
+  security: string | null;
+  controlling_faction: string | null;
+  faction_count: number;
+  distance_ly: number;
+  from_system: string;
+}
+
+export interface StationServiceResult {
+  market_id: string;
+  name: string;
+  station_type: string | null;
+  is_carrier: number;
+  max_pad_size: string | null;
+  distance_ls: number | null;
+  economy: string | null;
+  updated_at: string;
+  system_address: string;
+  system_name: string;
+  security: string | null;
+  controlling_faction: string | null;
+  distance_ly: number;
+}
+
+export interface MassacreHub {
+  system_address: string;
+  name: string;
+  controlling_faction: string | null;
+  security: string | null;
+  population: number;
+  faction_count: number;
+  distance_ly: number;
+  target_system: {
+    system_address: string;
+    name: string;
+    distance_ly: number;
+  };
 }
 
 export interface SquadronPinnedSystem {

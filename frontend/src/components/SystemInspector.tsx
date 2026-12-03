@@ -246,7 +246,28 @@ export function SystemInspector({
     () => detail.factions.filter((f) => Boolean(f.is_native)).length,
     [detail.factions]
   );
+  const [simOpen, setSimOpen] = useState(false);
+  const [simWorkInf, setSimWorkInf] = useState('4');
   const solDist = distanceFromSol(detail.system.x, detail.system.y, detail.system.z);
+
+  const bgsMetrics = useMemo(() => {
+    const pop = Number(detail.system.population) || 0;
+    const tier =
+      pop <= 0
+        ? { label: 'Unpopulated', multiplier: '—' }
+        : pop < 100_000
+          ? { label: 'Micro (<100k)', multiplier: 'High (~1.5x INF shift per cap)' }
+          : pop < 10_000_000
+            ? { label: 'Small (<10M)', multiplier: 'Moderate (1.0x baseline)' }
+            : pop < 500_000_000
+              ? { label: 'Medium (<500M)', multiplier: 'Heavy (needs sustained wing ops)' }
+              : { label: 'High Pop (500M+)', multiplier: 'Fortress (slow diminishing returns)' };
+    const top1 = detail.factions[0];
+    const top2 = detail.factions[1];
+    const topGap = top1 && top2 ? (Number(top1.influence) - Number(top2.influence)) * 100 : null;
+    const expHeadroom = top1 ? (0.75 - Number(top1.influence)) * 100 : null;
+    return { tier, top1, top2, topGap, expHeadroom };
+  }, [detail.system.population, detail.factions]);
 
   return (
     <>
@@ -265,6 +286,12 @@ export function SystemInspector({
               <h1 className="entity-banner-title">{detail.system.name}</h1>
               {detail.system.allegiance ? (
                 <span className="banner-badge">{detail.system.allegiance}</span>
+              ) : null}
+              {detail.system.power ? (
+                <span className="banner-badge" title="Powerplay 2.0">
+                  {detail.system.power}
+                  {detail.system.power_state ? ` · ${detail.system.power_state}` : ''}
+                </span>
               ) : null}
             </div>
             <div className="entity-banner-meta mono">
@@ -578,6 +605,74 @@ export function SystemInspector({
                 })}
               </tbody>
             </table>
+          </div>
+
+          <div style={{ padding: '12px 16px', borderTop: '1px solid var(--border)' }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              aria-expanded={simOpen}
+              onClick={() => setSimOpen((p) => !p)}
+            >
+              <span>{simOpen ? 'Hide' : 'Show'} BGS Safe Cap &amp; Effort Simulator</span>
+            </button>
+            {simOpen ? (
+              <div
+                className="dash-promo-box"
+                style={{ marginBlockStart: '10px', gap: '8px', fontSize: '0.82rem' }}
+              >
+                <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
+                  <span>
+                    <span className="muted">Pop Resistance:</span>{' '}
+                    <strong>{bgsMetrics.tier.label}</strong> ({bgsMetrics.tier.multiplier})
+                  </span>
+                  {bgsMetrics.topGap !== null ? (
+                    <span>
+                      <span className="muted">Leader Lead over #2:</span>{' '}
+                      <strong className="mono">{bgsMetrics.topGap.toFixed(1)}%</strong>{' '}
+                      <span className="muted">
+                        (Conflict triggers when gap narrows inside ~2.5%)
+                      </span>
+                    </span>
+                  ) : null}
+                  {bgsMetrics.expHeadroom !== null ? (
+                    <span>
+                      <span className="muted">75% Expansion Headroom:</span>{' '}
+                      <strong className="mono">
+                        {bgsMetrics.expHeadroom > 0
+                          ? `+${bgsMetrics.expHeadroom.toFixed(1)}%`
+                          : 'Threshold reached'}
+                      </strong>
+                    </span>
+                  ) : null}
+                </div>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <span className="muted">Planned INF swing (%):</span>
+                  <input
+                    type="number"
+                    className="api-param-input mono"
+                    style={{ inlineSize: '75px', padding: '3px 7px' }}
+                    min={-30}
+                    max={30}
+                    step={0.5}
+                    value={simWorkInf}
+                    onChange={(e) => setSimWorkInf(e.target.value)}
+                  />
+                  {bgsMetrics.top1 ? (
+                    <span>
+                      Projected #1:{' '}
+                      <strong className="mono">
+                        {Math.max(
+                          1,
+                          Math.min(99, Number(bgsMetrics.top1.influence) * 100 + (Number(simWorkInf) || 0))
+                        ).toFixed(1)}
+                        %
+                      </strong>
+                    </span>
+                  ) : null}
+                </label>
+              </div>
+            ) : null}
           </div>
         </div>
       ) : null}
