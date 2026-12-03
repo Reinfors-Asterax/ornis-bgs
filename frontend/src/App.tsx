@@ -52,6 +52,8 @@ function parseRoute(): {
   systemAddress: string | null;
   factionId: number | null;
   carrierId: string | null;
+  explorerMode: 'massacre' | null;
+  massacreTarget: string | null;
 } {
   const pathname = window.location.pathname.replace(/^\/+|\/+$/g, '');
   const legacyHash = window.location.hash.replace(/^#\/?/, '');
@@ -65,19 +67,70 @@ function parseRoute(): {
 
   if (routeStr === 'explorer') {
     normalizeLegacy('explorer');
-    return { view: 'explorer', systemAddress: null, factionId: null, carrierId: null };
+    return {
+      view: 'explorer',
+      systemAddress: null,
+      factionId: null,
+      carrierId: null,
+      explorerMode: null,
+      massacreTarget: null,
+    };
+  }
+  const massacreTargetMatch = routeStr.match(/^explorer\/massacre\/([^/?#]+)$/);
+  if (massacreTargetMatch) {
+    normalizeLegacy('explorer');
+    return {
+      view: 'explorer',
+      systemAddress: null,
+      factionId: null,
+      carrierId: null,
+      explorerMode: 'massacre',
+      massacreTarget: decodeURIComponent(massacreTargetMatch[1]),
+    };
+  }
+  if (routeStr === 'explorer/massacre') {
+    normalizeLegacy('explorer');
+    return {
+      view: 'explorer',
+      systemAddress: null,
+      factionId: null,
+      carrierId: null,
+      explorerMode: 'massacre',
+      massacreTarget: null,
+    };
   }
   if (routeStr === 'trade') {
     normalizeLegacy('trade');
-    return { view: 'trade', systemAddress: null, factionId: null, carrierId: null };
+    return {
+      view: 'trade',
+      systemAddress: null,
+      factionId: null,
+      carrierId: null,
+      explorerMode: null,
+      massacreTarget: null,
+    };
   }
   if (routeStr === 'api') {
     normalizeLegacy('api');
-    return { view: 'api', systemAddress: null, factionId: null, carrierId: null };
+    return {
+      view: 'api',
+      systemAddress: null,
+      factionId: null,
+      carrierId: null,
+      explorerMode: null,
+      massacreTarget: null,
+    };
   }
   if (routeStr === 'dashboard') {
     normalizeLegacy('dashboard');
-    return { view: 'dashboard', systemAddress: null, factionId: null, carrierId: null };
+    return {
+      view: 'dashboard',
+      systemAddress: null,
+      factionId: null,
+      carrierId: null,
+      explorerMode: null,
+      massacreTarget: null,
+    };
   }
   const carrierMatch = routeStr.match(/^carrier\/([^/?#]+)$/);
   if (carrierMatch) {
@@ -87,19 +140,42 @@ function parseRoute(): {
       systemAddress: null,
       factionId: null,
       carrierId: decodeURIComponent(carrierMatch[1]),
+      explorerMode: null,
+      massacreTarget: null,
     };
   }
   const sysMatch = routeStr.match(/^system\/(\d+)$/);
   if (sysMatch) {
     normalizeLegacy('explorer');
-    return { view: 'explorer', systemAddress: sysMatch[1], factionId: null, carrierId: null };
+    return {
+      view: 'explorer',
+      systemAddress: sysMatch[1],
+      factionId: null,
+      carrierId: null,
+      explorerMode: null,
+      massacreTarget: null,
+    };
   }
   const facMatch = routeStr.match(/^faction\/(\d+)$/);
   if (facMatch) {
     normalizeLegacy('explorer');
-    return { view: 'explorer', systemAddress: null, factionId: Number(facMatch[1]), carrierId: null };
+    return {
+      view: 'explorer',
+      systemAddress: null,
+      factionId: Number(facMatch[1]),
+      carrierId: null,
+      explorerMode: null,
+      massacreTarget: null,
+    };
   }
-  return { view: 'landing', systemAddress: null, factionId: null, carrierId: null };
+  return {
+    view: 'landing',
+    systemAddress: null,
+    factionId: null,
+    carrierId: null,
+    explorerMode: null,
+    massacreTarget: null,
+  };
 }
 
 function getInitialTheme(): ThemeMode {
@@ -172,7 +248,14 @@ export function App() {
 
   const navigate = useCallback((next: View) => {
     pushPath(next === 'landing' ? '/' : `/${next}`);
-    setRoute({ view: next, systemAddress: null, factionId: null, carrierId: null });
+    setRoute({
+      view: next,
+      systemAddress: null,
+      factionId: null,
+      carrierId: null,
+      explorerMode: null,
+      massacreTarget: null,
+    });
   }, []);
 
   useEffect(() => {
@@ -262,17 +345,51 @@ export function App() {
 
   const handleInspectSystem = useCallback((address: string) => {
     pushPath(`/system/${address}`);
-    setRoute({ view: 'explorer', systemAddress: address, factionId: null, carrierId: null });
+    setRoute({
+      view: 'explorer',
+      systemAddress: address,
+      factionId: null,
+      carrierId: null,
+      explorerMode: null,
+      massacreTarget: null,
+    });
   }, []);
 
   const handleInspectFaction = useCallback((id: number) => {
     pushPath(`/faction/${id}`);
-    setRoute({ view: 'explorer', systemAddress: null, factionId: id, carrierId: null });
+    setRoute({
+      view: 'explorer',
+      systemAddress: null,
+      factionId: id,
+      carrierId: null,
+      explorerMode: null,
+      massacreTarget: null,
+    });
+  }, []);
+
+  const handleOpenMassacre = useCallback((target?: string | null) => {
+    const clean = target?.trim();
+    pushPath(clean ? `/explorer/massacre/${encodeURIComponent(clean)}` : '/explorer/massacre');
+    setRoute({
+      view: 'explorer',
+      systemAddress: null,
+      factionId: null,
+      carrierId: null,
+      explorerMode: 'massacre',
+      massacreTarget: clean || null,
+    });
   }, []);
 
   const handleClearSelection = useCallback(() => {
     pushPath('/explorer');
-    setRoute({ view: 'explorer', systemAddress: null, factionId: null, carrierId: null });
+    setRoute({
+      view: 'explorer',
+      systemAddress: null,
+      factionId: null,
+      carrierId: null,
+      explorerMode: null,
+      massacreTarget: null,
+    });
   }, []);
 
   const ThemeIcon = theme === 'dark' ? Moon : theme === 'light' ? Sun : Monitor;
@@ -464,8 +581,11 @@ export function App() {
               initialSystems={recentSystems}
               activeSystemAddress={route.systemAddress}
               activeFactionId={route.factionId}
+              routeExplorerMode={route.explorerMode}
+              activeMassacreTarget={route.massacreTarget}
               onOpenSystem={handleInspectSystem}
               onOpenFaction={handleInspectFaction}
+              onOpenMassacre={handleOpenMassacre}
               onClearSelection={handleClearSelection}
               isSystemWatched={isSystemWatched}
               isFactionWatched={isFactionWatched}

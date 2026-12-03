@@ -126,8 +126,11 @@ interface ExplorerPageProps {
   initialSystems?: SystemSummary[];
   activeSystemAddress: string | null;
   activeFactionId: number | null;
+  routeExplorerMode?: 'massacre' | null;
+  activeMassacreTarget?: string | null;
   onOpenSystem: (address: string) => void;
   onOpenFaction: (id: number) => void;
+  onOpenMassacre?: (target?: string | null) => void;
   onClearSelection: () => void;
   isSystemWatched: (address: string) => boolean;
   isFactionWatched: (id: number) => boolean;
@@ -135,20 +138,33 @@ interface ExplorerPageProps {
   onToggleWatchFaction: (id: number, name: string) => void;
 }
 
+function matchesMassacreTarget(
+  targetSystem: { system_address: string; name: string },
+  targetQuery: string
+): boolean {
+  const key = targetQuery.trim().toLowerCase();
+  return targetSystem.system_address === targetQuery || targetSystem.name.toLowerCase() === key;
+}
+
 export function ExplorerPage({
   stats,
   initialSystems = [],
   activeSystemAddress,
   activeFactionId,
+  routeExplorerMode = null,
+  activeMassacreTarget = null,
   onOpenSystem,
   onOpenFaction,
+  onOpenMassacre,
   onClearSelection,
   isSystemWatched,
   isFactionWatched,
   onToggleWatchSystem,
   onToggleWatchFaction,
 }: ExplorerPageProps) {
-  const [mode, setMode] = useState<SearchMode>('systems');
+  const [mode, setMode] = useState<SearchMode>(() =>
+    routeExplorerMode === 'massacre' ? 'massacre' : 'systems'
+  );
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [stateFilter, setStateFilter] = useState('');
@@ -164,6 +180,8 @@ export function ExplorerPage({
   const [factionResults, setFactionResults] = useState<FactionSummary[]>([]);
   const [conflicts, setConflicts] = useState<Conflict[]>([]);
   const [massacreHubs, setMassacreHubs] = useState<MassacreHub[]>([]);
+  const massacreHubsRef = useRef<MassacreHub[]>(massacreHubs);
+  massacreHubsRef.current = massacreHubs;
   const [selectedMassacreTargetAddr, setSelectedMassacreTargetAddr] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(initialSystems.length >= 24);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -404,6 +422,15 @@ export function ExplorerPage({
   }, [activeSystemAddress, activeFactionId]);
 
   useEffect(() => {
+    if (routeExplorerMode === 'massacre') {
+      setMode('massacre');
+      if (!activeMassacreTarget) {
+        setSelectedMassacreTargetAddr(null);
+      }
+    }
+  }, [routeExplorerMode, activeMassacreTarget]);
+
+  useEffect(() => {
     const controller = new AbortController();
     const q = debouncedQuery;
     const near = debouncedNear;
@@ -425,13 +452,23 @@ export function ExplorerPage({
         return;
       }
 
+      const targetRef =
+        mode === 'massacre' && !q && !near && activeMassacreTarget ? activeMassacreTarget : null;
+      if (
+        targetRef &&
+        massacreHubsRef.current.some((hub) => matchesMassacreTarget(hub.target_system, targetRef))
+      ) {
+        setSearching(false);
+        return;
+      }
+
       const searchKey =
         mode === 'systems'
           ? `sys:${q.toLowerCase()}:${stateFilter}:${economyFilter}:${near.toLowerCase()}:${radiusLy || '30'}`
           : mode === 'factions'
             ? `fac:${q.toLowerCase()}`
             : mode === 'massacre'
-              ? `mass:${(q || near || 'sol').toLowerCase()}:${radiusLy || '50'}`
+              ? `mass:${(q || near || targetRef || 'sol').toLowerCase()}:${radiusLy || '50'}`
               : `conf:${q.toLowerCase()}:${conflictType}`;
 
       const cached = searchResultsCache.get(searchKey);
@@ -503,7 +540,7 @@ export function ExplorerPage({
             expiresAt: Date.now() + CLIENT_CACHE_TTL_MS,
           });
         } else if (mode === 'massacre') {
-          const ref = q || near || 'Sol';
+          const ref = q || near || targetRef || 'Sol';
           const params = new URLSearchParams({
             near: ref,
             radius: radiusLy || '50',
@@ -560,7 +597,7 @@ export function ExplorerPage({
 
     void runQuery();
     return () => controller.abort();
-  }, [mode, debouncedQuery, stateFilter, economyFilter, debouncedNear, radiusLy, conflictType]);
+  }, [mode, debouncedQuery, stateFilter, economyFilter, debouncedNear, radiusLy, conflictType, activeMassacreTarget]);
 
   async function loadMore() {
     if (loadingMore || !hasMore) return;
@@ -679,15 +716,29 @@ export function ExplorerPage({
     return list;
   }, [massacreHubs, nearOriginName]);
 
-  const activeMassacreGroup = useMemo(
-    () =>
-      selectedMassacreTargetAddr
-        ? (groupedMassacreTargets.find(
-            (g) => g.target.system_address === selectedMassacreTargetAddr
-          ) ?? null)
-        : null,
-    [groupedMassacreTargets, selectedMassacreTargetAddr]
-  );
+  const activeMassacreGroup = useMemo(() => {
+    if (activeMassacreTarget) {
+      const match = groupedMassacreTargets.find((g) =>
+        matchesMassacreTarget(g.target, activeMassacreTarget)
+      );
+      if (match) return match;
+    }
+    return selectedMassacreTargetAddr
+      ? (groupedMassacreTargets.find(
+          (g) => g.target.system_address === selectedMassacreTargetAddr
+        ) ?? null)
+      : null;
+  }, [groupedMassacreTargets, activeMassacreTarget, selectedMassacreTargetAddr]);
+
+  useEffect(() => {
+    if (!activeMassacreTarget) return;
+    const match = groupedMassacreTargets.find((g) =>
+      matchesMassacreTarget(g.target, activeMassacreTarget)
+    );
+    if (match) {
+      setSelectedMassacreTargetAddr(match.target.system_address);
+    }
+  }, [activeMassacreTarget, groupedMassacreTargets]);
 
   const hasDetailOpen = Boolean(selectedSystem || selectedFaction);
   const showSearchResults =
@@ -833,6 +884,7 @@ export function ExplorerPage({
               onClick={() => {
                 setMode('systems');
                 setSelectedMassacreTargetAddr(null);
+                if (routeExplorerMode === 'massacre') onClearSelection();
               }}
             >
               Systems
@@ -845,6 +897,7 @@ export function ExplorerPage({
               onClick={() => {
                 setMode('factions');
                 setSelectedMassacreTargetAddr(null);
+                if (routeExplorerMode === 'massacre') onClearSelection();
               }}
             >
               Factions
@@ -870,8 +923,13 @@ export function ExplorerPage({
               aria-selected={mode === 'massacre'}
               onClick={() => {
                 setMode('massacre');
+                setSelectedMassacreTargetAddr(null);
                 setNavTrail([]);
-                onClearSelection();
+                if (onOpenMassacre) {
+                  onOpenMassacre(null);
+                } else {
+                  onClearSelection();
+                }
               }}
             >
               Massacre Hubs
@@ -897,7 +955,10 @@ export function ExplorerPage({
               onFocus={() => setResultsOpen(true)}
               onChange={(e) => {
                 setQuery(e.target.value);
-                if (mode === 'massacre') setSelectedMassacreTargetAddr(null);
+                if (mode === 'massacre') {
+                  setSelectedMassacreTargetAddr(null);
+                  if (activeMassacreTarget) onOpenMassacre?.(null);
+                }
                 setResultsOpen(true);
               }}
             />
@@ -1163,7 +1224,10 @@ export function ExplorerPage({
               navTrail.length > 0
                 ? handleBack
                 : mode === 'massacre' && activeMassacreGroup
-                  ? onClearSelection
+                  ? () =>
+                      onOpenMassacre
+                        ? onOpenMassacre(activeMassacreGroup.target.name)
+                        : onClearSelection()
                   : undefined
             }
             isWatched={isSystemWatched(selectedSystem.system.system_address)}
@@ -1186,7 +1250,10 @@ export function ExplorerPage({
               navTrail.length > 0
                 ? handleBack
                 : mode === 'massacre' && activeMassacreGroup
-                  ? onClearSelection
+                  ? () =>
+                      onOpenMassacre
+                        ? onOpenMassacre(activeMassacreGroup.target.name)
+                        : onClearSelection()
                   : undefined
             }
             isWatched={isFactionWatched(selectedFaction.faction.id)}
@@ -1201,7 +1268,10 @@ export function ExplorerPage({
                   <button
                     type="button"
                     className="banner-btn"
-                    onClick={() => setSelectedMassacreTargetAddr(null)}
+                    onClick={() => {
+                      setSelectedMassacreTargetAddr(null);
+                      onOpenMassacre?.(null);
+                    }}
                   >
                     <ArrowLeft size={14} strokeWidth={1.75} aria-hidden="true" />
                     <span>Back to Massacre Targets</span>
@@ -1385,7 +1455,10 @@ export function ExplorerPage({
                       type="button"
                       className="explorer-dir-card"
                       style={{ textAlign: 'left', gap: '8px' }}
-                      onClick={() => setSelectedMassacreTargetAddr(group.target.system_address)}
+                      onClick={() => {
+                        setSelectedMassacreTargetAddr(group.target.system_address);
+                        onOpenMassacre?.(group.target.name);
+                      }}
                     >
                       <div className="explorer-dir-card-top">
                         <strong className="explorer-dir-card-name">{group.target.name}</strong>
