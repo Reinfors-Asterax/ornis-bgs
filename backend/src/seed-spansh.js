@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { Readable } from 'node:stream';
 import zlib from 'node:zlib';
 import { initDatabase, pool } from './db.js';
@@ -17,7 +18,11 @@ function parseArgs(argv) {
     days: 2,
     source: null,
     file: null,
+    dir: null,
     limit: 0,
+    concurrency: 8,
+    scanner: 'line',
+    force: false,
     includeMarkets: true,
     includeCarriers: true,
   };
@@ -28,9 +33,18 @@ function parseArgs(argv) {
     } else if (arg.startsWith('--source=')) {
       opts.source = arg.slice(9).trim();
     } else if (arg.startsWith('--file=')) {
-      opts.file = arg.slice(7).trim();
+      opts.file = arg.slice(7).trim().replace(/^["']|["']$/g, '');
+    } else if (arg.startsWith('--dir=')) {
+      opts.dir = arg.slice(6).trim().replace(/^["']|["']$/g, '');
     } else if (arg.startsWith('--limit=')) {
       opts.limit = Math.max(0, Number(arg.slice(8)) || 0);
+    } else if (arg.startsWith('--concurrency=')) {
+      opts.concurrency = Math.min(32, Math.max(1, Number(arg.slice(14)) || 8));
+    } else if (arg.startsWith('--scanner=')) {
+      const mode = arg.slice(10).trim();
+      opts.scanner = mode === 'brace' ? 'brace' : 'line';
+    } else if (arg === '--force') {
+      opts.force = true;
     } else if (arg === '--skip-markets') {
       opts.includeMarkets = false;
     } else if (arg === '--no-carriers') {
@@ -40,11 +54,22 @@ function parseArgs(argv) {
   --days=N          Only import systems updated within last N days (default: 2; 0 = no cutoff)
   --source=NAME     Spansh dump: 1day | 7days | populated (auto-selected from --days)
   --file=PATH       Read from a local .json or .json.gz file instead of downloading
+  --dir=PATH        Folder with Spansh dumps; picks the matching galaxy_<source>.json[.gz] (or newest galaxy*.json[.gz]). Also via SPANSH_DIR env
   --limit=N         Stop after importing N populated systems (for quick tests)
+  --concurrency=N   Parallel DB imports (default 8; keep <= DB_POOL_LIMIT)
+  --scanner=MODE    Stream splitter: line (default) | brace
+  --force           Re-import systems even if the DB already has newer/equal data
   --skip-markets    Skip commodity market prices
   --no-carriers     Skip Fleet Carriers`);
       process.exit(0);
     }
+  }
+
+  if (!opts.file && !opts.dir) {
+    const envFile = process.env.SPANSH_FILE?.trim().replace(/^["']|["']$/g, '');
+    const envDir = process.env.SPANSH_DIR?.trim().replace(/^["']|["']$/g, '');
+    if (envFile) opts.file = envFile;
+    else if (envDir) opts.dir = envDir;
   }
 
   if (!opts.source) {
@@ -130,16 +155,19 @@ function normalizeStateArray(arr) {
 
 const factionIdCache = new Map();
 const commodityIdCache = new Map();
+const systemUpdatedMs = new Map();
 
 async function warmCaches() {
-  const [[facRows], [comRows]] = await Promise.all([
+  const [[facRows], [comRows], [sysRows]] = await Promise.all([
     pool.query('SELECT id, name FROM factions'),
     pool.query('SELECT id, symbol FROM commodities'),
+    pool.query('SELECT system_address, UNIX_TIMESTAMP(updated_at) * 1000 AS ms FROM systems'),
   ]);
   for (const r of facRows) factionIdCache.set(String(r.name), Number(r.id));
   for (const r of comRows) commodityIdCache.set(String(r.symbol).toLowerCase(), Number(r.id));
+  for (const r of sysRows) systemUpdatedMs.set(String(r.system_address), Number(r.ms ?? 0));
   console.log(
-    `[Seed] Loaded ${factionIdCache.size} factions, ${commodityIdCache.size} commodities into cache`
+    `[Seed] Loaded ${factionIdCache.size} factions, ${commodityIdCache.size} commodities, ${systemUpdatedMs.size} systems into cache`
   );
 }
 
@@ -169,7 +197,7 @@ async function resolveFactions(conn, entries, eventTime) {
         eventTime
       );
     }
-    await conn.execute(
+    await conn.query(
       `INSERT INTO factions (name, allegiance, government, home_system_address, updated_at)
        VALUES ${ph}
        ON DUPLICATE KEY UPDATE
@@ -180,7 +208,7 @@ async function resolveFactions(conn, entries, eventTime) {
       vals
     );
     const namePh = missing.map(() => '?').join(', ');
-    const [rows] = await conn.execute(
+    const [rows] = await conn.query(
       `SELECT id, name FROM factions WHERE name IN (${namePh})`,
       missing.map((m) => m.name.slice(0, 128))
     );
@@ -217,9 +245,9 @@ async function resolveCommodities(conn, items) {
     const ph = missing.map(() => '(?, ?)').join(', ');
     const vals = [];
     for (const m of missing) vals.push(m.symbol, m.name);
-    await conn.execute(`INSERT IGNORE INTO commodities (symbol, name) VALUES ${ph}`, vals);
+    await conn.query(`INSERT IGNORE INTO commodities (symbol, name) VALUES ${ph}`, vals);
     const symPh = missing.map(() => '?').join(', ');
-    const [rows] = await conn.execute(
+    const [rows] = await conn.query(
       `SELECT id, symbol FROM commodities WHERE symbol IN (${symPh})`,
       missing.map((m) => m.symbol)
     );
@@ -256,6 +284,21 @@ async function importSystem(sys, rawJson, opts, cutoffMs, stats) {
   const rawStationIds = extractStationIds(rawJson);
   const stations = Array.isArray(sys.stations) ? sys.stations : [];
 
+  const sysMs = eventTime.getTime();
+  let latestMs = sysMs;
+  for (const st of stations) {
+    if (!st?.name) continue;
+    const carrier = isCarrierStation(st.name, st.type);
+    if (carrier && !opts.includeCarriers) continue;
+    const stMs = normalizeDate(st.updateTime ?? st.market?.updateTime ?? eventTime).getTime();
+    if (stMs > latestMs) latestMs = stMs;
+  }
+  const storedMs = systemUpdatedMs.get(systemAddress) ?? -1;
+  if (!opts.force && storedMs >= latestMs) {
+    stats.skipped += 1;
+    return false;
+  }
+
   const factionEntries = factions
     .filter((f) => f?.name)
     .map((f) => ({
@@ -288,7 +331,7 @@ async function importSystem(sys, rawJson, opts, cutoffMs, stats) {
       ? (factionIdByName.get(controllingName) ?? null)
       : null;
 
-    await conn.execute(
+    await conn.query(
       `INSERT INTO systems (
          system_address, name, x, y, z, population,
          controlling_faction_id, allegiance, government, security, economy, updated_at
@@ -357,7 +400,7 @@ async function importSystem(sys, rawJson, opts, cutoffMs, stats) {
     }
 
     if (presencePh.length > 0) {
-      await conn.execute(
+      await conn.query(
         `INSERT INTO faction_presence (
            system_address, faction_id, influence, state, happiness,
            active_states, pending_states, recovering_states, updated_at
@@ -372,13 +415,20 @@ async function importSystem(sys, rawJson, opts, cutoffMs, stats) {
            updated_at = GREATEST(updated_at, VALUES(updated_at))`,
         presenceVals
       );
-      await conn.execute(
+      await conn.query(
         `INSERT INTO faction_history (
            system_address, faction_id, influence, state, happiness, recorded_at
          ) VALUES ${historyPh.join(', ')}`,
         historyVals
       );
     }
+
+    const stPh = [];
+    const stVals = [];
+    const mPh = [];
+    const mVals = [];
+    const MAX_MED = 16777215;
+    const clampMed = (v) => Math.min(MAX_MED, Math.max(0, Math.round(Number(v) || 0)));
 
     for (const st of stations) {
       if (!st?.name) continue;
@@ -395,35 +445,19 @@ async function importSystem(sys, rawJson, opts, cutoffMs, stats) {
           : (st.controllingFaction?.name ?? null);
       const stFacId = !carrier && stFacName ? (factionIdByName.get(stFacName) ?? null) : null;
 
-      await conn.execute(
-        `INSERT INTO stations (
-           market_id, system_address, name, station_type, is_carrier,
-           controlling_faction_id, economy, max_pad_size, distance_ls, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE
-           system_address = VALUES(system_address),
-           name = VALUES(name),
-           station_type = COALESCE(VALUES(station_type), station_type),
-           is_carrier = GREATEST(is_carrier, VALUES(is_carrier)),
-           controlling_faction_id = COALESCE(VALUES(controlling_faction_id), controlling_faction_id),
-           economy = COALESCE(VALUES(economy), economy),
-           max_pad_size = COALESCE(VALUES(max_pad_size), max_pad_size),
-           distance_ls = COALESCE(VALUES(distance_ls), distance_ls),
-           updated_at = GREATEST(updated_at, VALUES(updated_at))`,
-        [
-          marketId,
-          systemAddress,
-          String(st.name).slice(0, 128),
-          st.type ? String(st.type).slice(0, 48) : carrier ? 'FleetCarrier' : null,
-          carrier ? 1 : 0,
-          stFacId,
-          st.primaryEconomy ?? null,
-          inferPadSize(st, carrier),
-          typeof st.distanceToArrival === 'number' ? st.distanceToArrival : null,
-          stTime,
-        ]
+      stPh.push('(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      stVals.push(
+        marketId,
+        systemAddress,
+        String(st.name).slice(0, 128),
+        st.type ? String(st.type).slice(0, 48) : carrier ? 'FleetCarrier' : null,
+        carrier ? 1 : 0,
+        stFacId,
+        st.primaryEconomy ?? null,
+        inferPadSize(st, carrier),
+        typeof st.distanceToArrival === 'number' ? st.distanceToArrival : null,
+        stTime
       );
-      stats.stations += 1;
 
       if (opts.includeMarkets && Array.isArray(st.market?.commodities) && st.market.commodities.length > 0) {
         const active = st.market.commodities.filter((c) => {
@@ -436,8 +470,6 @@ async function importSystem(sys, rawJson, opts, cutoffMs, stats) {
 
         if (active.length > 0) {
           const cidBySym = await resolveCommodities(conn, active);
-          const mPh = [];
-          const mVals = [];
           const mTime = normalizeDate(st.market.updateTime ?? stTime);
 
           for (const c of active) {
@@ -448,34 +480,61 @@ async function importSystem(sys, rawJson, opts, cutoffMs, stats) {
             mVals.push(
               marketId,
               cid,
-              Math.max(0, Math.round(Number(c.buyPrice ?? 0))),
-              Math.max(0, Math.round(Number(c.sellPrice ?? 0))),
-              Math.max(0, Math.round(Number(c.supply ?? c.stock ?? 0))),
-              Math.max(0, Math.round(Number(c.demand ?? 0))),
+              clampMed(c.buyPrice),
+              clampMed(c.sellPrice),
+              clampMed(c.supply ?? c.stock),
+              clampMed(c.demand),
               mTime
             );
-          }
-
-          if (mPh.length > 0) {
-            await conn.execute(
-              `INSERT INTO station_markets (
-                 market_id, commodity_id, buy_price, sell_price, stock, demand, updated_at
-               ) VALUES ${mPh.join(', ')}
-               ON DUPLICATE KEY UPDATE
-                 buy_price = VALUES(buy_price),
-                 sell_price = VALUES(sell_price),
-                 stock = VALUES(stock),
-                 demand = VALUES(demand),
-                 updated_at = GREATEST(updated_at, VALUES(updated_at))`,
-              mVals
-            );
-            stats.marketRows += mPh.length;
           }
         }
       }
     }
 
+    if (stPh.length > 0) {
+      await conn.query(
+        `INSERT INTO stations (
+           market_id, system_address, name, station_type, is_carrier,
+           controlling_faction_id, economy, max_pad_size, distance_ls, updated_at
+         ) VALUES ${stPh.join(', ')}
+         ON DUPLICATE KEY UPDATE
+           system_address = VALUES(system_address),
+           name = VALUES(name),
+           station_type = COALESCE(VALUES(station_type), station_type),
+           is_carrier = GREATEST(is_carrier, VALUES(is_carrier)),
+           controlling_faction_id = COALESCE(VALUES(controlling_faction_id), controlling_faction_id),
+           economy = COALESCE(VALUES(economy), economy),
+           max_pad_size = COALESCE(VALUES(max_pad_size), max_pad_size),
+           distance_ls = COALESCE(VALUES(distance_ls), distance_ls),
+           updated_at = GREATEST(updated_at, VALUES(updated_at))`,
+        stVals
+      );
+      stats.stations += stPh.length;
+    }
+
+    if (mPh.length > 0) {
+      const CHUNK_ROWS = 1000;
+      for (let i = 0; i < mPh.length; i += CHUNK_ROWS) {
+        const phSlice = mPh.slice(i, i + CHUNK_ROWS);
+        const valSlice = mVals.slice(i * 7, (i + CHUNK_ROWS) * 7);
+        await conn.query(
+          `INSERT INTO station_markets (
+             market_id, commodity_id, buy_price, sell_price, stock, demand, updated_at
+           ) VALUES ${phSlice.join(', ')}
+           ON DUPLICATE KEY UPDATE
+             buy_price = VALUES(buy_price),
+             sell_price = VALUES(sell_price),
+             stock = VALUES(stock),
+             demand = VALUES(demand),
+             updated_at = GREATEST(updated_at, VALUES(updated_at))`,
+          valSlice
+        );
+      }
+      stats.marketRows += mPh.length;
+    }
+
     await conn.commit();
+    systemUpdatedMs.set(systemAddress, Math.max(storedMs, sysMs));
     stats.systems += 1;
     return true;
   } catch (err) {
@@ -486,7 +545,31 @@ async function importSystem(sys, rawJson, opts, cutoffMs, stats) {
   }
 }
 
-async function* streamTopLevelJsonObjects(readable) {
+async function* streamJsonLines(readable) {
+  let rest = '';
+  for await (const chunk of readable) {
+    rest += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    let start = 0;
+    while (true) {
+      const idx = rest.indexOf('\n', start);
+      if (idx === -1) break;
+      let line = rest.slice(start, idx).trim();
+      if (line.endsWith(',')) line = line.slice(0, -1).trimEnd();
+      if (line.length > 0 && line !== '[' && line !== ']' && line.startsWith('{')) {
+        yield line;
+      }
+      start = idx + 1;
+    }
+    rest = start > 0 ? rest.slice(start) : rest;
+  }
+  let tail = rest.trim();
+  if (tail.endsWith(',')) tail = tail.slice(0, -1).trimEnd();
+  if (tail.length > 0 && tail !== '[' && tail !== ']' && tail.startsWith('{')) {
+    yield tail;
+  }
+}
+
+async function* streamTopLevelJsonObjectsBrace(readable) {
   let depth = 0;
   let inString = false;
   let escaped = false;
@@ -539,55 +622,152 @@ async function* streamTopLevelJsonObjects(readable) {
   }
 }
 
+function resolveDumpFromDir(dir, source) {
+  const resolvedDir = path.resolve(dir);
+  if (!fs.existsSync(resolvedDir) || !fs.statSync(resolvedDir).isDirectory()) {
+    throw new Error(`Spansh dir not found: ${resolvedDir}`);
+  }
+  const entries = fs
+    .readdirSync(resolvedDir, { withFileTypes: true })
+    .filter((e) => e.isFile() && /^galaxy.*\.json(\.gz)?$/i.test(e.name))
+    .map((e) => e.name);
+
+  if (entries.length === 0) {
+    throw new Error(`No galaxy*.json(.gz) files in ${resolvedDir}`);
+  }
+
+  const preferred = [`galaxy_${source}.json.gz`, `galaxy_${source}.json`];
+  if (source === 'populated') {
+    preferred.push('galaxy_populated.json.gz');
+  }
+  for (const name of preferred) {
+    const hit = entries.find((e) => e.toLowerCase() === name.toLowerCase());
+    if (hit) return path.join(resolvedDir, hit);
+  }
+
+  let newestPath = null;
+  let newestMtime = -1;
+  for (const name of entries) {
+    const full = path.join(resolvedDir, name);
+    const mtime = fs.statSync(full).mtimeMs;
+    if (mtime > newestMtime) {
+      newestMtime = mtime;
+      newestPath = full;
+    }
+  }
+  return newestPath;
+}
+
 async function openInputStream(opts) {
   if (opts.file) {
+    if (!fs.existsSync(opts.file)) {
+      throw new Error(`Local dump not found: ${opts.file}`);
+    }
     console.log(`[Seed] Reading local file: ${opts.file}`);
-    const fileStream = fs.createReadStream(opts.file);
-    return opts.file.endsWith('.gz') ? fileStream.pipe(zlib.createGunzip()) : fileStream;
+    const fileStream = fs.createReadStream(opts.file, { highWaterMark: 4 * 1024 * 1024 });
+    return opts.file.endsWith('.gz')
+      ? fileStream.pipe(zlib.createGunzip({ chunkSize: 1024 * 1024 }))
+      : fileStream;
   }
 
   const url = SPANSH_URLS[opts.source];
   if (!url) {
     throw new Error(`Unknown source "${opts.source}". Use 1day, 7days, or populated.`);
   }
-  console.log(`[Seed] Streaming ${url} (days=${opts.days}, markets=${opts.includeMarkets}, carriers=${opts.includeCarriers})...`);
+  console.log(`[Seed] Streaming ${url} (days=${opts.days}, markets=${opts.includeMarkets}, carriers=${opts.includeCarriers}, concurrency=${opts.concurrency}, scanner=${opts.scanner})...`);
   const res = await fetch(url, {
     headers: { 'User-Agent': 'Ornis-BGS-Seeder/1.0' },
   });
   if (!res.ok || !res.body) {
     throw new Error(`Failed to fetch Spansh dump: HTTP ${res.status}`);
   }
-  return Readable.fromWeb(res.body).pipe(zlib.createGunzip());
+  return Readable.fromWeb(res.body).pipe(zlib.createGunzip({ chunkSize: 1024 * 1024 }));
+}
+
+const POP_RE = /"population":\s*[1-9]/;
+const DATE_RE = /"date":\s*"([^"]+)"/;
+
+async function importWithRetry(sys, rawObj, opts, cutoffMs, stats) {
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      return await importSystem(sys, rawObj, opts, cutoffMs, stats);
+    } catch (err) {
+      const retryable = err?.code === 'ER_LOCK_DEADLOCK' || err?.code === 'ER_LOCK_WAIT_TIMEOUT';
+      if (!retryable || attempt === 3) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
+    }
+  }
+  return false;
 }
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
+  const poolLimit = Number(process.env.DB_POOL_LIMIT ?? 10);
+  if (opts.concurrency > poolLimit) {
+    console.warn(
+      `[Seed] Warning: --concurrency=${opts.concurrency} exceeds DB_POOL_LIMIT=${poolLimit}`
+    );
+  }
   await initDatabase();
   await warmCaches();
 
   const cutoffMs = opts.days > 0 ? Date.now() - opts.days * 24 * 60 * 60 * 1000 : 0;
-  const stats = { scanned: 0, systems: 0, stations: 0, marketRows: 0, errors: 0 };
+  const stats = { scanned: 0, systems: 0, skipped: 0, stations: 0, marketRows: 0, errors: 0 };
   const startedAt = Date.now();
 
-  const stream = await openInputStream(opts);
+  if (!opts.file && opts.dir) {
+    opts.file = resolveDumpFromDir(opts.dir, opts.source);
+    console.log(`[Seed] Using local dump: ${opts.file}`);
+  }
 
-  for await (const rawObj of streamTopLevelJsonObjects(stream)) {
+  const stream = await openInputStream(opts);
+  const objectStream =
+    opts.scanner === 'brace' ? streamTopLevelJsonObjectsBrace(stream) : streamJsonLines(stream);
+  const inFlight = new Set();
+
+  for await (const rawObj of objectStream) {
     stats.scanned += 1;
+    if (stats.scanned % 1000 === 0) {
+      const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+      console.log(
+        `[Seed] Scanned ${stats.scanned} | Imported ${stats.systems} systems, ${stats.stations} stations, ${stats.marketRows} market rows, ${stats.skipped} unchanged skipped (${elapsedSec}s)`
+      );
+    }
+
+    if (!POP_RE.test(rawObj)) continue;
+    if (cutoffMs > 0) {
+      const dateMatch = DATE_RE.exec(rawObj.slice(0, 2000));
+      if (dateMatch) {
+        const ms = normalizeDate(dateMatch[1]).getTime();
+        if (Number.isFinite(ms) && ms < cutoffMs) continue;
+      }
+    }
+
+    let sys;
     try {
-      const sys = JSON.parse(rawObj);
-      await importSystem(sys, rawObj, opts, cutoffMs, stats);
+      sys = JSON.parse(rawObj);
     } catch (err) {
       stats.errors += 1;
       if (stats.errors <= 5) {
         console.error('[Seed] Entry error:', err.message);
       }
+      continue;
     }
 
-    if (stats.scanned % 1000 === 0) {
-      const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
-      console.log(
-        `[Seed] Scanned ${stats.scanned} | Imported ${stats.systems} systems, ${stats.stations} stations, ${stats.marketRows} market rows (${elapsedSec}s)`
-      );
+    const p = importWithRetry(sys, rawObj, opts, cutoffMs, stats)
+      .catch((err) => {
+        stats.errors += 1;
+        if (stats.errors <= 5) {
+          console.error('[Seed] Entry error:', err.message);
+        }
+      })
+      .finally(() => {
+        inFlight.delete(p);
+      });
+    inFlight.add(p);
+
+    if (inFlight.size >= opts.concurrency) {
+      await Promise.race(inFlight);
     }
 
     if (opts.limit > 0 && stats.systems >= opts.limit) {
@@ -596,6 +776,8 @@ async function main() {
       break;
     }
   }
+
+  await Promise.allSettled([...inFlight]);
 
   console.log('[Seed] Updating faction system_count totals...');
   await pool.query(
@@ -608,7 +790,7 @@ async function main() {
 
   const totalSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
   console.log(
-    `[Seed] Done in ${totalSec}s — ${stats.systems} populated systems, ${stats.stations} stations/carriers, ${stats.marketRows} market rows (${stats.errors} errors)`
+    `[Seed] Done in ${totalSec}s — ${stats.systems} populated systems, ${stats.stations} stations/carriers, ${stats.marketRows} market rows, ${stats.skipped} unchanged skipped (${stats.errors} errors)`
   );
   await pool.end();
 }

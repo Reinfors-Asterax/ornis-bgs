@@ -35,6 +35,10 @@ export const pool = mysql.createPool({
   bigNumberStrings: true,
 });
 
+pool.on('connection', (conn) => {
+  conn.query("SET time_zone = '+00:00'");
+});
+
 function parseSchemaStatements(sql) {
   const withoutLineComments = sql
     .split(/\r?\n/)
