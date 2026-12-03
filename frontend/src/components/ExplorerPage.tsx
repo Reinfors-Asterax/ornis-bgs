@@ -1234,8 +1234,8 @@ export function ExplorerPage({
                     <span className="banner-stat-label">Mission Focus</span>
                     <span className="banner-stat-val">
                       {activeMassacreGroup.bestPurity === 1
-                        ? 'Best (1 target only)'
-                        : `Shared (${activeMassacreGroup.bestPurity} targets)`}
+                        ? '100% Focused (only target in 10 Ly)'
+                        : `~${Math.round(100 / activeMassacreGroup.bestPurity)}% Split (${activeMassacreGroup.bestPurity} pirate systems in 10 Ly)`}
                     </span>
                   </div>
                 </div>
@@ -1296,24 +1296,67 @@ export function ExplorerPage({
                           </th>
                           <td className="mono">{hub.target_system.distance_ly} Ly</td>
                           <td>
-                            <span className="state-pill state-ok mono">
-                              {hub.faction_count} factions
-                            </span>
+                            {(() => {
+                              const busy = hub.busy_faction_count ?? 0;
+                              const active = hub.active_faction_count ?? hub.faction_count;
+                              return busy > 0 ? (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                  <span
+                                    className={
+                                      active >= 3
+                                        ? 'state-pill state-ok mono'
+                                        : 'state-pill state-warn mono'
+                                    }
+                                    style={{ whiteSpace: 'nowrap', alignSelf: 'flex-start' }}
+                                  >
+                                    {active}/{hub.faction_count} ready
+                                  </span>
+                                  <span className="muted" style={{ fontSize: '0.73rem' }}>
+                                    {busy} busy (War/Election/etc.)
+                                  </span>
+                                </div>
+                              ) : (
+                                <span className="state-pill state-ok mono" style={{ whiteSpace: 'nowrap' }}>
+                                  {hub.faction_count} factions
+                                </span>
+                              );
+                            })()}
                           </td>
                           <td>
-                            {hub.anarchy_targets_10ly === 1 ? (
-                              <span className="state-pill state-ok" style={{ whiteSpace: 'nowrap' }}>
-                                Best (1 target only)
-                              </span>
-                            ) : (
-                              <span
-                                className="state-pill state-neutral"
-                                style={{ whiteSpace: 'nowrap' }}
-                                title="Missions on the board split between multiple nearby pirate targets within 10 Ly"
-                              >
-                                Shared ({hub.anarchy_targets_10ly} targets)
-                              </span>
-                            )}
+                            {(() => {
+                              const n = hub.anarchy_targets_10ly ?? 1;
+                              const pct = Math.round(100 / n);
+                              return n === 1 ? (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                  <span
+                                    className="state-pill state-ok"
+                                    style={{ whiteSpace: 'nowrap', alignSelf: 'flex-start' }}
+                                  >
+                                    100% Focused
+                                  </span>
+                                  <span className="muted" style={{ fontSize: '0.73rem' }}>
+                                    Only pirate system in 10 Ly
+                                  </span>
+                                </div>
+                              ) : (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                  <span
+                                    className={
+                                      n === 2
+                                        ? 'state-pill state-warn'
+                                        : 'state-pill state-neutral'
+                                    }
+                                    style={{ whiteSpace: 'nowrap', alignSelf: 'flex-start' }}
+                                    title="Stations generate massacre missions for every pirate system within 10 Ly, splitting your mission board odds."
+                                  >
+                                    ~{pct}% Split
+                                  </span>
+                                  <span className="muted" style={{ fontSize: '0.73rem' }}>
+                                    Split across {n} pirate systems in 10 Ly
+                                  </span>
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td>{formatEdToken(hub.security) || '—'}</td>
                         </tr>
@@ -1377,11 +1420,19 @@ export function ExplorerPage({
                         </span>
                         {group.bestPurity === 1 ? (
                           <span className="state-pill state-ok" style={{ whiteSpace: 'nowrap' }}>
-                            Best (1 target only)
+                            100% Focused
                           </span>
                         ) : (
-                          <span className="state-pill state-neutral" style={{ whiteSpace: 'nowrap' }}>
-                            Shared ({group.bestPurity} targets)
+                          <span
+                            className={
+                              group.bestPurity === 2
+                                ? 'state-pill state-warn'
+                                : 'state-pill state-neutral'
+                            }
+                            style={{ whiteSpace: 'nowrap' }}
+                            title={`Mission board splits across ${group.bestPurity} pirate systems within 10 Ly`}
+                          >
+                            ~{Math.round(100 / group.bestPurity)}% Board Share
                           </span>
                         )}
                       </div>

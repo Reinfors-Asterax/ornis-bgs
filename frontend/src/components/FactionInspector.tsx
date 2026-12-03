@@ -781,24 +781,67 @@ export function FactionInspector({
                         </span>
                       </td>
                       <td>
-                        <span className="state-pill state-ok mono" style={{ whiteSpace: 'nowrap' }}>
-                          {hub.faction_count} factions
-                        </span>
+                        {(() => {
+                          const busy = hub.busy_faction_count ?? 0;
+                          const active = hub.active_faction_count ?? hub.faction_count;
+                          return busy > 0 ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                              <span
+                                className={
+                                  active >= 3
+                                    ? 'state-pill state-ok mono'
+                                    : 'state-pill state-warn mono'
+                                }
+                                style={{ whiteSpace: 'nowrap', alignSelf: 'flex-start' }}
+                              >
+                                {active}/{hub.faction_count} ready
+                              </span>
+                              <span className="muted" style={{ fontSize: '0.73rem' }}>
+                                {busy} busy (War/Election/etc.)
+                              </span>
+                            </div>
+                          ) : (
+                            <span className="state-pill state-ok mono" style={{ whiteSpace: 'nowrap' }}>
+                              {hub.faction_count} factions
+                            </span>
+                          );
+                        })()}
                       </td>
                       <td>
-                        {hub.anarchy_targets_10ly === 1 ? (
-                          <span className="state-pill state-ok" style={{ whiteSpace: 'nowrap' }}>
-                            Best (1 target only)
-                          </span>
-                        ) : (
-                          <span
-                            className="state-pill state-neutral"
-                            style={{ whiteSpace: 'nowrap' }}
-                            title="Missions on the board split between multiple nearby pirate targets within 10 Ly"
-                          >
-                            Shared ({hub.anarchy_targets_10ly} targets)
-                          </span>
-                        )}
+                        {(() => {
+                          const n = hub.anarchy_targets_10ly ?? 1;
+                          const pct = Math.round(100 / n);
+                          return n === 1 ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                              <span
+                                className="state-pill state-ok"
+                                style={{ whiteSpace: 'nowrap', alignSelf: 'flex-start' }}
+                              >
+                                100% Focused
+                              </span>
+                              <span className="muted" style={{ fontSize: '0.73rem' }}>
+                                Only pirate system in 10 Ly
+                              </span>
+                            </div>
+                          ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                              <span
+                                className={
+                                  n === 2
+                                    ? 'state-pill state-warn'
+                                    : 'state-pill state-neutral'
+                                }
+                                style={{ whiteSpace: 'nowrap', alignSelf: 'flex-start' }}
+                                title="Stations generate massacre missions for every pirate system within 10 Ly, splitting your mission board odds."
+                              >
+                                ~{pct}% Split
+                              </span>
+                              <span className="muted" style={{ fontSize: '0.73rem' }}>
+                                Split across {n} pirate systems in 10 Ly
+                              </span>
+                            </div>
+                          );
+                        })()}
                       </td>
                     </tr>
                   ))}

@@ -297,6 +297,12 @@ router.get('/api/systems/massacre', async (req, res) => {
                  JOIN factions pf ON pf.id = fp.faction_id
                 WHERE fp.system_address = s.system_address
                   AND (pf.government IS NULL OR pf.government <> 'Anarchy')) AS faction_count,
+              (SELECT COUNT(*)
+                 FROM faction_presence fp
+                 JOIN factions pf ON pf.id = fp.faction_id
+                WHERE fp.system_address = s.system_address
+                  AND (pf.government IS NULL OR pf.government <> 'Anarchy')
+                  AND fp.state IN ('War', 'CivilWar', 'Election', 'Outbreak', 'Famine', 'Lockdown')) AS busy_faction_count,
               ROUND(SQRT(POW(s.x - ?, 2) + POW(s.y - ?, 2) + POW(s.z - ?, 2)), 2) AS distance_ly
          FROM systems s
          LEFT JOIN factions f ON f.id = s.controlling_faction_id
@@ -349,13 +355,18 @@ router.get('/api/systems/massacre', async (req, res) => {
             Number(b.is_native_pirate) - Number(a.is_native_pirate) ||
             a.distance_ly - b.distance_ly
         );
+        const totalFac = Number(c.faction_count ?? 0);
+        const busyFac = Number(c.busy_faction_count ?? 0);
+        const activeFac = Math.max(0, totalFac - busyFac);
         results.push({
           system_address: String(c.system_address),
           name: c.name,
           controlling_faction: c.controlling_faction || null,
           security: c.security || null,
           population: Number(c.population ?? 0),
-          faction_count: Number(c.faction_count ?? 0),
+          faction_count: totalFac,
+          busy_faction_count: busyFac,
+          active_faction_count: activeFac,
           distance_ly: Number(c.distance_ly),
           anarchy_targets_10ly: nearbyAnarchy.length,
           target_system: nearbyAnarchy[0],
@@ -369,7 +380,7 @@ router.get('/api/systems/massacre', async (req, res) => {
           Number(a.target_system.system_address === originAddr) ||
         a.anarchy_targets_10ly - b.anarchy_targets_10ly ||
         Number(b.target_system.is_native_pirate) - Number(a.target_system.is_native_pirate) ||
-        b.faction_count - a.faction_count ||
+        b.active_faction_count - a.active_faction_count ||
         a.distance_ly - b.distance_ly
     );
     const payload = {

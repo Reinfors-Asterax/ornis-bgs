@@ -512,6 +512,8 @@ export interface MassacreHub {
   security: string | null;
   population: number;
   faction_count: number;
+  busy_faction_count?: number;
+  active_faction_count?: number;
   distance_ly: number;
   anarchy_targets_10ly?: number;
   target_system: {
