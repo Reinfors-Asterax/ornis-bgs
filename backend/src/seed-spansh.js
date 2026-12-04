@@ -27,7 +27,6 @@ function parseArgs(argv) {
     populatedOnly: false,
     quiet: false,
     includeHistory: true,
-    includeBodies: true,
     includeMarkets: true,
     marketDays: Math.max(0, Number(process.env.SPANSH_MARKET_DAYS ?? 7)),
     minMarketQty: Math.max(1, Number(process.env.MIN_MARKET_QTY ?? 10) || 10),
@@ -60,8 +59,6 @@ function parseArgs(argv) {
       opts.quiet = true;
     } else if (arg === '--skip-history') {
       opts.includeHistory = false;
-    } else if (arg === '--skip-bodies') {
-      opts.includeBodies = false;
     } else if (arg === '--skip-markets') {
       opts.includeMarkets = false;
     } else if (arg.startsWith('--market-days=')) {
@@ -86,7 +83,6 @@ function parseArgs(argv) {
   --populated-only  Only import populated systems (old behaviour; much faster)
   --quiet, -q       Suppress live progress output (only print startup, errors & summary)
   --skip-history    Skip faction_history snapshots (much faster initial seed)
-  --skip-bodies     Skip astronomical bodies / exobiology data
   --skip-markets    Skip commodity market prices
   --market-days=N   Skip market rows older than N days (default: 7; 0 = keep all)
   --min-market-qty=N  Skip commodity rows with stock/demand below N (default: 10)
@@ -191,20 +187,16 @@ const factionIdCache = new Map();
 const commodityIdCache = new Map();
 const systemUpdatedMs = new Map();
 const systemPresenceInfo = new Map();
-const systemBodyInfo = new Map();
 const stationUpdatedMs = new Map();
 const marketUpdatedMs = new Map();
 
 async function warmCaches() {
-  const [[facRows], [comRows], [sysRows], [presRows], [bodyRows], [stRows], [mkRows]] = await Promise.all([
+  const [[facRows], [comRows], [sysRows], [presRows], [stRows], [mkRows]] = await Promise.all([
     pool.query('SELECT id, name FROM factions'),
     pool.query('SELECT id, symbol FROM commodities'),
     pool.query('SELECT system_address, UNIX_TIMESTAMP(updated_at) * 1000 AS ms FROM systems'),
     pool.query(
       'SELECT system_address, COUNT(*) AS cnt, UNIX_TIMESTAMP(MAX(updated_at)) * 1000 AS ms FROM faction_presence GROUP BY system_address'
-    ),
-    pool.query(
-      'SELECT system_address, COUNT(*) AS cnt, UNIX_TIMESTAMP(MAX(updated_at)) * 1000 AS ms FROM bodies GROUP BY system_address'
     ),
     pool.query('SELECT market_id, UNIX_TIMESTAMP(updated_at) * 1000 AS ms FROM stations'),
     pool.query('SELECT market_id, UNIX_TIMESTAMP(MAX(updated_at)) * 1000 AS ms FROM station_markets GROUP BY market_id'),
@@ -218,16 +210,10 @@ async function warmCaches() {
       ms: Number(r.ms ?? 0),
     });
   }
-  for (const r of bodyRows) {
-    systemBodyInfo.set(String(r.system_address), {
-      count: Number(r.cnt ?? 0),
-      ms: Number(r.ms ?? 0),
-    });
-  }
   for (const r of stRows) stationUpdatedMs.set(String(r.market_id), Number(r.ms ?? 0));
   for (const r of mkRows) marketUpdatedMs.set(String(r.market_id), Number(r.ms ?? 0));
   console.log(
-    `[Seed] Loaded ${factionIdCache.size} factions, ${commodityIdCache.size} commodities, ${systemUpdatedMs.size} systems (${systemPresenceInfo.size} pres, ${systemBodyInfo.size} bodies), ${stationUpdatedMs.size} stations, ${marketUpdatedMs.size} markets into cache`
+    `[Seed] Loaded ${factionIdCache.size} factions, ${commodityIdCache.size} commodities, ${systemUpdatedMs.size} systems (${systemPresenceInfo.size} with presences), ${stationUpdatedMs.size} stations, ${marketUpdatedMs.size} markets into cache`
   );
 }
 
@@ -407,16 +393,9 @@ function prepareSystemWork(sys, rawJson, opts, stats, marketCutoffMs = 0) {
     factions.length > 0 &&
     (!storedPres || storedPres.count < factions.length || sysMs > storedPres.ms);
 
-  const rawBodies = opts.includeBodies && Array.isArray(sys.bodies) ? sys.bodies : [];
-  const storedBodies = systemBodyInfo.get(systemAddress);
-  const bodiesNeedWork =
-    rawBodies.length > 0 &&
-    (!storedBodies || storedBodies.count < rawBodies.length || sysMs > storedBodies.ms);
-
   const writeSystem = opts.force || sysNewer;
   const writeFactions = (opts.force && factions.length > 0) || factionsNeedWork;
-  const writeBodies = (opts.force && rawBodies.length > 0) || bodiesNeedWork;
-  const needsWork = writeSystem || writeFactions || writeBodies || anyStationNewer || anyMarketNewer;
+  const needsWork = writeSystem || writeFactions || anyStationNewer || anyMarketNewer;
   if (!needsWork) {
     stats.skipped.upToDate += 1;
     return null;
@@ -522,41 +501,6 @@ function prepareSystemWork(sys, rawJson, opts, stats, marketCutoffMs = 0) {
         }))
     : [];
 
-  const bodiesToWrite = [];
-  if (writeBodies) {
-    for (const b of rawBodies) {
-      if (!b || !b.name) continue;
-      const bodyId = Number(b.bodyId ?? b.id);
-      if (!Number.isInteger(bodyId) || bodyId < 0) continue;
-      const sigMap = b.signals?.signals;
-      const bioSignals = Math.min(255, Math.max(0, Number(sigMap?.['$SAA_SignalType_Biological;'] ?? 0) || 0));
-      const geoSignals = Math.min(255, Math.max(0, Number(sigMap?.['$SAA_SignalType_Geological;'] ?? 0) || 0));
-      const genuses =
-        Array.isArray(b.signals?.genuses) && b.signals.genuses.length > 0
-          ? JSON.stringify(b.signals.genuses)
-          : null;
-      bodiesToWrite.push([
-        systemAddress,
-        bodyId,
-        String(b.name).slice(0, 128),
-        b.type ? String(b.type).slice(0, 24) : null,
-        b.subType ? String(b.subType).slice(0, 48) : null,
-        b.isLandable ? 1 : 0,
-        b.atmosphereType ? String(b.atmosphereType).slice(0, 48) : null,
-        typeof b.gravity === 'number' ? b.gravity : null,
-        typeof b.surfaceTemperature === 'number' ? b.surfaceTemperature : null,
-        typeof b.surfacePressure === 'number' ? b.surfacePressure : null,
-        b.volcanismType ? String(b.volcanismType).slice(0, 64) : null,
-        typeof b.distanceToArrival === 'number' ? b.distanceToArrival : null,
-        b.terraformingState ? String(b.terraformingState).slice(0, 32) : null,
-        bioSignals,
-        geoSignals,
-        genuses,
-        normalizeDate(b.updateTime ?? eventTime),
-      ]);
-    }
-  }
-
   return {
     systemAddress,
     sysMeta: writeSystem
@@ -579,13 +523,10 @@ function prepareSystemWork(sys, rawJson, opts, stats, marketCutoffMs = 0) {
     factionCount: factions.length,
     factions: slimFactions,
     storedPres,
-    storedBodies,
     writeSystem,
     writeFactions,
-    writeBodies,
     sysNewer,
     factionEntries,
-    bodiesToWrite,
     stationsToWrite,
     marketsToWrite,
     commodityItems,
@@ -618,7 +559,6 @@ async function flushBatch(batch, opts, stats) {
     const presMap = new Map();
     const historyPh = [];
     const historyVals = [];
-    const bodyRows = [];
     const stMap = new Map();
     const mkMap = new Map();
 
@@ -684,12 +624,6 @@ async function flushBatch(batch, opts, stats) {
             historyPh.push('(?, ?, ?, ?, ?, ?)');
             historyVals.push(w.systemAddress, fid, inf, state, happiness, w.eventTime);
           }
-        }
-      }
-
-      if (w.writeBodies && w.bodiesToWrite.length > 0) {
-        for (const br of w.bodiesToWrite) {
-          bodyRows.push(br);
         }
       }
 
@@ -838,41 +772,6 @@ async function flushBatch(batch, opts, stats) {
       }
     }
 
-    if (bodyRows.length > 0) {
-      for (let i = 0; i < bodyRows.length; i += CHUNK_ROWS) {
-        const slice = bodyRows.slice(i, i + CHUNK_ROWS);
-        const ph = slice.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
-        const vals = slice.flat();
-        stage2Queries.push(
-          conn.query(
-            `INSERT INTO bodies (
-               system_address, body_id, name, body_type, sub_type, is_landable,
-               atmosphere_type, gravity, surface_temperature, surface_pressure,
-               volcanism_type, distance_ls, terraforming_state,
-               bio_signals, geo_signals, bio_genus, updated_at
-             ) VALUES ${ph}
-             ON DUPLICATE KEY UPDATE
-               name = IF(VALUES(updated_at) >= updated_at, VALUES(name), name),
-               body_type = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(body_type), body_type), body_type),
-               sub_type = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(sub_type), sub_type), sub_type),
-               is_landable = IF(VALUES(updated_at) >= updated_at, VALUES(is_landable), is_landable),
-               atmosphere_type = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(atmosphere_type), atmosphere_type), atmosphere_type),
-               gravity = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(gravity), gravity), gravity),
-               surface_temperature = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(surface_temperature), surface_temperature), surface_temperature),
-               surface_pressure = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(surface_pressure), surface_pressure), surface_pressure),
-               volcanism_type = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(volcanism_type), volcanism_type), volcanism_type),
-               distance_ls = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(distance_ls), distance_ls), distance_ls),
-               terraforming_state = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(terraforming_state), terraforming_state), terraforming_state),
-               bio_signals = IF(VALUES(updated_at) >= updated_at, GREATEST(bio_signals, VALUES(bio_signals)), bio_signals),
-               geo_signals = IF(VALUES(updated_at) >= updated_at, GREATEST(geo_signals, VALUES(geo_signals)), geo_signals),
-               bio_genus = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(bio_genus), bio_genus), bio_genus),
-               updated_at = GREATEST(updated_at, VALUES(updated_at))`,
-            vals
-          )
-        );
-      }
-    }
-
     if (stage2Queries.length > 0) {
       await Promise.all(stage2Queries);
     }
@@ -943,24 +842,11 @@ async function flushBatch(batch, opts, stats) {
           ms: Math.max(w.storedPres?.ms ?? -1, w.sysMs),
         });
       }
-      if (w.writeBodies) {
-        systemBodyInfo.set(w.systemAddress, {
-          count: Math.max(w.storedBodies?.count ?? 0, w.bodiesToWrite.length),
-          ms: Math.max(w.storedBodies?.ms ?? -1, w.sysMs),
-        });
-      }
       const wroteAnything =
-        w.writeSystem ||
-        w.writeFactions ||
-        w.writeBodies ||
-        w.stationsToWrite.length > 0 ||
-        w.marketsToWrite.length > 0;
+        w.writeSystem || w.writeFactions || w.stationsToWrite.length > 0 || w.marketsToWrite.length > 0;
       if (wroteAnything) {
         wroteSystems += 1;
-        if (
-          !w.sysNewer &&
-          (w.writeFactions || w.writeBodies || w.stationsToWrite.length > 0 || w.marketsToWrite.length > 0)
-        ) {
+        if (!w.sysNewer && (w.writeFactions || w.stationsToWrite.length > 0 || w.marketsToWrite.length > 0)) {
           stats.gapFills += 1;
         }
       }
@@ -974,7 +860,6 @@ async function flushBatch(batch, opts, stats) {
 
     stats.systems += wroteSystems;
     stats.factionRows += presMap.size;
-    stats.bodies += bodyRows.length;
     stats.stations += stEntries.length;
     stats.marketRows += mPh.length;
     return wroteSystems;
@@ -1204,7 +1089,6 @@ async function main() {
     scanned: 0,
     systems: 0,
     gapFills: 0,
-    bodies: 0,
     stations: 0,
     marketRows: 0,
     factionRows: 0,
@@ -1250,7 +1134,7 @@ async function main() {
       lastProgressAt = now;
       const elapsedSec = Math.max(1, Math.round((now - startedAt) / 1000));
       const rate = Math.round(stats.scanned / elapsedSec);
-      const line = `[Seed] ${pctTag}${stats.scanned} (${rate}/s) | +${stats.systems} sys (${stats.gapFills} gap) | +${stats.factionRows} pres | +${stats.bodies} body | +${stats.stations} stn | +${stats.marketRows} mkt | ${fmtSkip()} (${elapsedSec}s)`;
+      const line = `[Seed] ${pctTag}${stats.scanned} (${rate}/s) | +${stats.systems} sys (${stats.gapFills} gap) | +${stats.factionRows} pres | +${stats.stations} stn | +${stats.marketRows} mkt | ${fmtSkip()} (${elapsedSec}s)`;
       const maxCols = Math.max(40, (process.stdout.columns || 120) - 1);
       process.stdout.write(`\r\x1b[K${line.slice(0, maxCols)}`);
       hasInlineProgress = true;
@@ -1258,7 +1142,7 @@ async function main() {
       lastProgressAt = now;
       const elapsedSec = Math.max(1, Math.round((now - startedAt) / 1000));
       console.log(
-        `[Seed] ${pctTag}Scanned ${stats.scanned} | Imported ${stats.systems} systems (${stats.gapFills} gap-filled), ${stats.factionRows} faction presences (${stats.newFactions} new/updated factions), ${stats.bodies} bodies, ${stats.stations} stations, ${stats.marketRows} market rows | ${fmtSkip()} (${elapsedSec}s)`
+        `[Seed] ${pctTag}Scanned ${stats.scanned} | Imported ${stats.systems} systems (${stats.gapFills} gap-filled), ${stats.factionRows} faction presences (${stats.newFactions} new/updated factions), ${stats.stations} stations, ${stats.marketRows} market rows | ${fmtSkip()} (${elapsedSec}s)`
       );
     }
   };
@@ -1345,7 +1229,7 @@ async function main() {
 
   const totalSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
   console.log(
-    `[Seed] Done in ${totalSec}s — ${stats.systems} systems (${stats.gapFills} gap-filled), ${stats.factionRows} faction presences (${stats.newFactions} new/updated factions), ${stats.bodies} bodies, ${stats.stations} stations/carriers, ${stats.marketRows} market rows | ${fmtSkip()} | ${stats.errors} errors`
+    `[Seed] Done in ${totalSec}s — ${stats.systems} systems (${stats.gapFills} gap-filled), ${stats.factionRows} faction presences (${stats.newFactions} new/updated factions), ${stats.stations} stations/carriers, ${stats.marketRows} market rows | ${fmtSkip()} | ${stats.errors} errors`
   );
   await pool.end();
 }

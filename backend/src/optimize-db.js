@@ -68,14 +68,14 @@ async function queryWithRetry(sql, params, maxRetries = 5) {
   }
 }
 
-async function deleteInBatches(sql, params, batchSize = 2000, maxBatches = 500) {
+async function deleteInBatches(sql, params, batchSize = 25000, maxBatches = 50000) {
   let total = 0;
   for (let i = 0; i < maxBatches; i++) {
     const [res] = await queryWithRetry(sql, [...params, batchSize]);
     const affected = Number(res.affectedRows ?? 0);
     total += affected;
     if (affected < batchSize) break;
-    await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => setTimeout(r, 10));
   }
   return total;
 }

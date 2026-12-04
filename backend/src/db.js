@@ -129,8 +129,7 @@ async function isSchemaUpToDate() {
          (SELECT id FROM squadron_bgs_ops LIMIT 0) _sqo,
          (SELECT id FROM squadron_pinned_systems LIMIT 0) _sqp,
          (SELECT id FROM squadron_pinned_factions LIMIT 0) _sqpf,
-         (SELECT id FROM carrier_jump_history LIMIT 0) _cjh,
-         (SELECT body_id FROM bodies LIMIT 0) _b
+         (SELECT id FROM carrier_jump_history LIMIT 0) _cjh
        LIMIT 0`
     );
     return true;
