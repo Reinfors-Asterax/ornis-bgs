@@ -453,6 +453,11 @@ async function processStationOnlyMessage(msg, systemAddress, marketId, eventTime
     );
     if (exists.length === 0) return;
     await upsertStation(conn, systemAddress, marketId, msg, eventTime);
+  } catch (err) {
+    if (err?.code === 'ER_NO_REFERENCED_ROW_2' || err?.errno === 1452) {
+      return;
+    }
+    throw err;
   } finally {
     conn.release();
   }
