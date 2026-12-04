@@ -16,6 +16,7 @@ const JOURNAL_SCHEMA = 'https://eddn.edcd.io/schemas/journal/1';
 const COMMODITY_SCHEMA = 'https://eddn.edcd.io/schemas/commodity/3';
 const BGS_EVENTS = new Set(['FSDJump', 'Location', 'CarrierJump']);
 const STATION_EVENTS = new Set(['Docked', 'Location']);
+const BODY_EVENTS = new Set(['Scan', 'FSSBodySignals', 'SAASignalsFound']);
 const MIN_TICK_INTERVAL_MS = 20 * 60 * 60 * 1000;
 const TICK_QUORUM_COUNT = 5;
 const TICK_QUORUM_WINDOW_MS = 15 * 60 * 1000;
@@ -638,6 +639,106 @@ async function processCommodityMessage(payload, rawText) {
   }
 }
 
+async function processBodyMessage(msg, systemAddress, eventTime) {
+  const bodyId = Number(msg.BodyID);
+  if (!Number.isInteger(bodyId) || bodyId < 0 || !msg.BodyName) return;
+
+  const isScan = msg.event === 'Scan';
+  const bodyType = isScan ? (msg.StarType ? 'Star' : msg.PlanetClass ? 'Planet' : null) : null;
+  const subType = isScan ? (msg.StarType ?? msg.PlanetClass ?? null) : null;
+  const isLandable = isScan && msg.Landable ? 1 : 0;
+  const atmosphereType = isScan ? (msg.AtmosphereType ?? msg.Atmosphere ?? null) : null;
+  const gravity =
+    isScan && typeof msg.SurfaceGravity === 'number' ? msg.SurfaceGravity / 9.80665 : null;
+  const surfaceTemp = isScan && typeof msg.SurfaceTemperature === 'number' ? msg.SurfaceTemperature : null;
+  const surfacePress = isScan && typeof msg.SurfacePressure === 'number' ? msg.SurfacePressure : null;
+  const volcanismType = isScan && msg.Volcanism ? String(msg.Volcanism).slice(0, 64) : null;
+  const distanceLs =
+    isScan && typeof msg.DistanceFromArrivalLS === 'number' ? msg.DistanceFromArrivalLS : null;
+  const terraforming = isScan && msg.TerraformState ? String(msg.TerraformState).slice(0, 32) : null;
+
+  let bioSignals = 0;
+  let geoSignals = 0;
+  if (Array.isArray(msg.Signals)) {
+    for (const sig of msg.Signals) {
+      if (sig?.Type === '$SAA_SignalType_Biological;') {
+        bioSignals = Math.min(255, Math.max(0, Number(sig.Count ?? 0) || 0));
+      } else if (sig?.Type === '$SAA_SignalType_Geological;') {
+        geoSignals = Math.min(255, Math.max(0, Number(sig.Count ?? 0) || 0));
+      }
+    }
+  }
+  const bioGenus =
+    Array.isArray(msg.Genuses) && msg.Genuses.length > 0
+      ? JSON.stringify(msg.Genuses.map((g) => g?.Genus_Localised || g?.Genus).filter(Boolean))
+      : null;
+
+  const conn = await pool.getConnection();
+  try {
+    if (msg.StarSystem) {
+      const pos = Array.isArray(msg.StarPos) ? msg.StarPos : [0, 0, 0];
+      await conn.execute(
+        `INSERT IGNORE INTO systems (system_address, name, x, y, z, population, updated_at)
+         VALUES (?, ?, ?, ?, ?, 0, ?)`,
+        [
+          systemAddress,
+          String(msg.StarSystem).slice(0, 128),
+          Number(pos[0] ?? 0),
+          Number(pos[1] ?? 0),
+          Number(pos[2] ?? 0),
+          eventTime,
+        ]
+      );
+    }
+
+    await conn.execute(
+      `INSERT INTO bodies (
+         system_address, body_id, name, body_type, sub_type, is_landable,
+         atmosphere_type, gravity, surface_temperature, surface_pressure,
+         volcanism_type, distance_ls, terraforming_state,
+         bio_signals, geo_signals, bio_genus, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         name = IF(VALUES(updated_at) >= updated_at, VALUES(name), name),
+         body_type = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(body_type), body_type), body_type),
+         sub_type = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(sub_type), sub_type), sub_type),
+         is_landable = IF(VALUES(updated_at) >= updated_at, GREATEST(is_landable, VALUES(is_landable)), is_landable),
+         atmosphere_type = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(atmosphere_type), atmosphere_type), atmosphere_type),
+         gravity = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(gravity), gravity), gravity),
+         surface_temperature = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(surface_temperature), surface_temperature), surface_temperature),
+         surface_pressure = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(surface_pressure), surface_pressure), surface_pressure),
+         volcanism_type = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(volcanism_type), volcanism_type), volcanism_type),
+         distance_ls = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(distance_ls), distance_ls), distance_ls),
+         terraforming_state = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(terraforming_state), terraforming_state), terraforming_state),
+         bio_signals = IF(VALUES(updated_at) >= updated_at, GREATEST(bio_signals, VALUES(bio_signals)), bio_signals),
+         geo_signals = IF(VALUES(updated_at) >= updated_at, GREATEST(geo_signals, VALUES(geo_signals)), geo_signals),
+         bio_genus = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(bio_genus), bio_genus), bio_genus),
+         updated_at = GREATEST(updated_at, VALUES(updated_at))`,
+      [
+        systemAddress,
+        bodyId,
+        String(msg.BodyName).slice(0, 128),
+        bodyType,
+        subType ? String(subType).slice(0, 48) : null,
+        isLandable,
+        atmosphereType ? String(atmosphereType).slice(0, 48) : null,
+        gravity,
+        surfaceTemp,
+        surfacePress,
+        volcanismType,
+        distanceLs,
+        terraforming,
+        bioSignals,
+        geoSignals,
+        bioGenus,
+        eventTime,
+      ]
+    );
+  } finally {
+    conn.release();
+  }
+}
+
 async function processBgsMessage(payload, rawText) {
   if (payload?.$schemaRef !== JOURNAL_SCHEMA) return;
   if (!isLiveGameVersion(payload.header?.gameversion)) return;
@@ -647,7 +748,8 @@ async function processBgsMessage(payload, rawText) {
 
   const isBgsEvent = BGS_EVENTS.has(msg.event);
   const isStationEvent = STATION_EVENTS.has(msg.event);
-  if (!isBgsEvent && !isStationEvent) return;
+  const isBodyEvent = BODY_EVENTS.has(msg.event);
+  if (!isBgsEvent && !isStationEvent && !isBodyEvent) return;
 
   const systemAddress =
     extractBigIntFromRawJson(rawText, 'SystemAddress') ?? toBigIntString(msg.SystemAddress);
@@ -659,6 +761,12 @@ async function processBgsMessage(payload, rawText) {
   const eventTime = msg.timestamp ? new Date(msg.timestamp) : new Date();
   const eventMs = eventTime.getTime();
   if (Number.isNaN(eventMs)) return;
+
+  // Handle body scans & bio/geo signals
+  if (isBodyEvent) {
+    await processBodyMessage(msg, systemAddress, eventTime);
+    return;
+  }
 
   // Handle Docked events (station ownership/metadata only)
   if (!isBgsEvent) {
@@ -1116,7 +1224,7 @@ export async function startEddnListener() {
 
       if (schema === JOURNAL_SCHEMA) {
         const evt = payload.message?.event;
-        if (!BGS_EVENTS.has(evt) && !STATION_EVENTS.has(evt)) continue;
+        if (!BGS_EVENTS.has(evt) && !STATION_EVENTS.has(evt) && !BODY_EVENTS.has(evt)) continue;
         const sysKey =
           extractBigIntFromRawJson(rawText, 'SystemAddress') ??
           toBigIntString(payload.message?.SystemAddress);

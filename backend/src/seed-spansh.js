@@ -27,7 +27,10 @@ function parseArgs(argv) {
     populatedOnly: false,
     quiet: false,
     includeHistory: true,
+    includeBodies: true,
     includeMarkets: true,
+    marketDays: Math.max(0, Number(process.env.SPANSH_MARKET_DAYS ?? 7)),
+    minMarketQty: Math.max(1, Number(process.env.MIN_MARKET_QTY ?? 10) || 10),
     includeCarriers: true,
   };
 
@@ -57,8 +60,15 @@ function parseArgs(argv) {
       opts.quiet = true;
     } else if (arg === '--skip-history') {
       opts.includeHistory = false;
+    } else if (arg === '--skip-bodies') {
+      opts.includeBodies = false;
     } else if (arg === '--skip-markets') {
       opts.includeMarkets = false;
+    } else if (arg.startsWith('--market-days=')) {
+      const n = Number(arg.slice(14));
+      opts.marketDays = Number.isFinite(n) && n >= 0 ? n : 7;
+    } else if (arg.startsWith('--min-market-qty=')) {
+      opts.minMarketQty = Math.max(1, Number(arg.slice(17)) || 10);
     } else if (arg === '--no-carriers') {
       opts.includeCarriers = false;
     } else if (arg === '--help' || arg === '-h') {
@@ -76,7 +86,10 @@ function parseArgs(argv) {
   --populated-only  Only import populated systems (old behaviour; much faster)
   --quiet, -q       Suppress live progress output (only print startup, errors & summary)
   --skip-history    Skip faction_history snapshots (much faster initial seed)
+  --skip-bodies     Skip astronomical bodies / exobiology data
   --skip-markets    Skip commodity market prices
+  --market-days=N   Skip market rows older than N days (default: 7; 0 = keep all)
+  --min-market-qty=N  Skip commodity rows with stock/demand below N (default: 10)
   --no-carriers     Skip Fleet Carriers`);
       process.exit(0);
     }
@@ -140,9 +153,13 @@ function normalizeDate(val) {
   return Number.isNaN(d.getTime()) ? new Date() : d;
 }
 
+function unpinString(s) {
+  return Buffer.from(s, 'utf8').toString('utf8');
+}
+
 function extractRootId64(rawJson) {
-  const m = rawJson.match(/"id64"\s*:\s*(\d+)/);
-  return m ? m[1] : null;
+  const m = rawJson.slice(0, 512).match(/"id64"\s*:\s*(\d+)/);
+  return m ? unpinString(m[1]) : null;
 }
 
 function extractStationIds(rawJson) {
@@ -151,7 +168,7 @@ function extractStationIds(rawJson) {
   const re = /"id"\s*:\s*(\d+)\s*,\s*"name"\s*:\s*"([^"]+)"/g;
   let match;
   while ((match = re.exec(rawJson)) !== null) {
-    ids.set(match[2], match[1]);
+    ids.set(unpinString(match[2]), unpinString(match[1]));
   }
   return ids;
 }
@@ -174,16 +191,20 @@ const factionIdCache = new Map();
 const commodityIdCache = new Map();
 const systemUpdatedMs = new Map();
 const systemPresenceInfo = new Map();
+const systemBodyInfo = new Map();
 const stationUpdatedMs = new Map();
 const marketUpdatedMs = new Map();
 
 async function warmCaches() {
-  const [[facRows], [comRows], [sysRows], [presRows], [stRows], [mkRows]] = await Promise.all([
+  const [[facRows], [comRows], [sysRows], [presRows], [bodyRows], [stRows], [mkRows]] = await Promise.all([
     pool.query('SELECT id, name FROM factions'),
     pool.query('SELECT id, symbol FROM commodities'),
     pool.query('SELECT system_address, UNIX_TIMESTAMP(updated_at) * 1000 AS ms FROM systems'),
     pool.query(
       'SELECT system_address, COUNT(*) AS cnt, UNIX_TIMESTAMP(MAX(updated_at)) * 1000 AS ms FROM faction_presence GROUP BY system_address'
+    ),
+    pool.query(
+      'SELECT system_address, COUNT(*) AS cnt, UNIX_TIMESTAMP(MAX(updated_at)) * 1000 AS ms FROM bodies GROUP BY system_address'
     ),
     pool.query('SELECT market_id, UNIX_TIMESTAMP(updated_at) * 1000 AS ms FROM stations'),
     pool.query('SELECT market_id, UNIX_TIMESTAMP(MAX(updated_at)) * 1000 AS ms FROM station_markets GROUP BY market_id'),
@@ -197,10 +218,16 @@ async function warmCaches() {
       ms: Number(r.ms ?? 0),
     });
   }
+  for (const r of bodyRows) {
+    systemBodyInfo.set(String(r.system_address), {
+      count: Number(r.cnt ?? 0),
+      ms: Number(r.ms ?? 0),
+    });
+  }
   for (const r of stRows) stationUpdatedMs.set(String(r.market_id), Number(r.ms ?? 0));
   for (const r of mkRows) marketUpdatedMs.set(String(r.market_id), Number(r.ms ?? 0));
   console.log(
-    `[Seed] Loaded ${factionIdCache.size} factions, ${commodityIdCache.size} commodities, ${systemUpdatedMs.size} systems (${systemPresenceInfo.size} with presences), ${stationUpdatedMs.size} stations, ${marketUpdatedMs.size} markets into cache`
+    `[Seed] Loaded ${factionIdCache.size} factions, ${commodityIdCache.size} commodities, ${systemUpdatedMs.size} systems (${systemPresenceInfo.size} pres, ${systemBodyInfo.size} bodies), ${stationUpdatedMs.size} stations, ${marketUpdatedMs.size} markets into cache`
   );
 }
 
@@ -296,7 +323,7 @@ async function resolveCommodities(conn, items) {
   return idBySymbol;
 }
 
-function prepareSystemWork(sys, rawJson, opts, stats) {
+function prepareSystemWork(sys, rawJson, opts, stats, marketCutoffMs = 0) {
   const pop = Math.max(0, Number(sys.population ?? 0) || 0);
   if (opts.populatedOnly && pop <= 0) {
     stats.skipped.unpopulated += 1;
@@ -322,8 +349,8 @@ function prepareSystemWork(sys, rawJson, opts, stats) {
       ? sys.controllingFaction
       : (sys.controllingFaction?.name ?? null);
 
-  const rawStationIds = extractStationIds(rawJson);
   const stations = Array.isArray(sys.stations) ? sys.stations : [];
+  const rawStationIds = stations.length > 0 ? extractStationIds(rawJson) : null;
 
   const sysMs = eventTime.getTime();
   const storedSysMs = systemUpdatedMs.get(systemAddress) ?? -1;
@@ -338,7 +365,7 @@ function prepareSystemWork(sys, rawJson, opts, stats) {
     const carrier = isCarrierStation(st.name, st.type);
     if (carrier && !opts.includeCarriers) continue;
 
-    const marketId = rawStationIds.get(st.name) ?? (st.id ? String(st.id) : null);
+    const marketId = rawStationIds?.get(st.name) ?? (st.id ? String(st.id) : null);
     if (!marketId || !/^\d+$/.test(marketId)) continue;
 
     const stTime = normalizeDate(st.updateTime ?? st.market?.updateTime ?? eventTime);
@@ -346,12 +373,13 @@ function prepareSystemWork(sys, rawJson, opts, stats) {
     const storedStMs = stationUpdatedMs.get(marketId) ?? -1;
     const stNewer = !stationUpdatedMs.has(marketId) || stMs > storedStMs;
 
-    const hasMarket =
+    const rawHasMarket =
       opts.includeMarkets &&
       Array.isArray(st.market?.commodities) &&
       st.market.commodities.length > 0;
-    const mTime = hasMarket ? normalizeDate(st.market.updateTime ?? stTime) : stTime;
+    const mTime = rawHasMarket ? normalizeDate(st.market.updateTime ?? stTime) : stTime;
     const mTimeMs = mTime.getTime();
+    const hasMarket = rawHasMarket && (marketCutoffMs === 0 || mTimeMs >= marketCutoffMs);
     const storedMkMs = marketUpdatedMs.get(marketId) ?? -1;
     const mkNewer = hasMarket && (!marketUpdatedMs.has(marketId) || mTimeMs > storedMkMs);
 
@@ -379,9 +407,16 @@ function prepareSystemWork(sys, rawJson, opts, stats) {
     factions.length > 0 &&
     (!storedPres || storedPres.count < factions.length || sysMs > storedPres.ms);
 
+  const rawBodies = opts.includeBodies && Array.isArray(sys.bodies) ? sys.bodies : [];
+  const storedBodies = systemBodyInfo.get(systemAddress);
+  const bodiesNeedWork =
+    rawBodies.length > 0 &&
+    (!storedBodies || storedBodies.count < rawBodies.length || sysMs > storedBodies.ms);
+
   const writeSystem = opts.force || sysNewer;
   const writeFactions = (opts.force && factions.length > 0) || factionsNeedWork;
-  const needsWork = writeSystem || writeFactions || anyStationNewer || anyMarketNewer;
+  const writeBodies = (opts.force && rawBodies.length > 0) || bodiesNeedWork;
+  const needsWork = writeSystem || writeFactions || writeBodies || anyStationNewer || anyMarketNewer;
   if (!needsWork) {
     stats.skipped.upToDate += 1;
     return null;
@@ -412,26 +447,55 @@ function prepareSystemWork(sys, rawJson, opts, stats) {
   const commodityItems = [];
 
   for (const item of eligibleStations) {
-    if (writeSystem || item.stNewer || opts.force) {
-      const stFac =
-        typeof item.st.controllingFaction === 'string'
-          ? item.st.controllingFaction
-          : (item.st.controllingFaction?.name ?? null);
-      if (stFac) factionEntries.push({ name: stFac, allegiance: null, government: null });
+    const stFac =
+      typeof item.st.controllingFaction === 'string'
+        ? item.st.controllingFaction
+        : (item.st.controllingFaction?.name ?? null);
+    if ((writeSystem || item.stNewer || opts.force) && stFac) {
+      factionEntries.push({ name: stFac, allegiance: null, government: null });
     }
 
     if (opts.force || item.stNewer) {
-      stationsToWrite.push(item);
+      stationsToWrite.push({
+        marketId: item.marketId,
+        name: String(item.st.name).slice(0, 128),
+        stationType: item.st.type
+          ? String(item.st.type).slice(0, 48)
+          : item.carrier
+            ? 'FleetCarrier'
+            : null,
+        carrier: item.carrier,
+        stFacName: stFac,
+        primaryEconomy: item.st.primaryEconomy ?? null,
+        maxPadSize: inferPadSize(item.st, item.carrier),
+        distanceLs: typeof item.st.distanceToArrival === 'number' ? item.st.distanceToArrival : null,
+        stTime: item.stTime,
+        stMs: item.stMs,
+        storedStMs: item.storedStMs,
+      });
     }
 
     if (item.hasMarket && (opts.force || item.mkNewer)) {
-      const active = item.st.market.commodities.filter((c) => {
+      const active = [];
+      const minQty = opts.minMarketQty;
+      for (const c of item.st.market.commodities) {
         const buyPrice = Number(c.buyPrice ?? 0);
         const sellPrice = Number(c.sellPrice ?? 0);
         const stock = Number(c.supply ?? c.stock ?? 0);
         const demand = Number(c.demand ?? 0);
-        return (buyPrice > 0 && stock > 0) || (sellPrice > 0 && demand > 0);
-      });
+        if ((buyPrice > 0 && stock >= minQty) || (sellPrice > 0 && demand >= minQty)) {
+          const row = {
+            symbol: c.symbol || c.name,
+            name: c.name,
+            buyPrice,
+            sellPrice,
+            stock,
+            demand,
+          };
+          active.push(row);
+          commodityItems.push(row);
+        }
+      }
       if (active.length > 0) {
         marketsToWrite.push({
           marketId: item.marketId,
@@ -440,25 +504,88 @@ function prepareSystemWork(sys, rawJson, opts, stats) {
           storedMkMs: item.storedMkMs,
           active,
         });
-        for (const c of active) commodityItems.push(c);
       }
+    }
+  }
+
+  const slimFactions = writeFactions
+    ? factions
+        .filter((f) => f?.name)
+        .map((f) => ({
+          name: String(f.name),
+          influence: f.influence,
+          state: f.state,
+          happiness: f.happiness,
+          activeStates: f.activeStates,
+          pendingStates: f.pendingStates,
+          recoveringStates: f.recoveringStates,
+        }))
+    : [];
+
+  const bodiesToWrite = [];
+  if (writeBodies) {
+    for (const b of rawBodies) {
+      if (!b || !b.name) continue;
+      const bodyId = Number(b.bodyId ?? b.id);
+      if (!Number.isInteger(bodyId) || bodyId < 0) continue;
+      const sigMap = b.signals?.signals;
+      const bioSignals = Math.min(255, Math.max(0, Number(sigMap?.['$SAA_SignalType_Biological;'] ?? 0) || 0));
+      const geoSignals = Math.min(255, Math.max(0, Number(sigMap?.['$SAA_SignalType_Geological;'] ?? 0) || 0));
+      const genuses =
+        Array.isArray(b.signals?.genuses) && b.signals.genuses.length > 0
+          ? JSON.stringify(b.signals.genuses)
+          : null;
+      bodiesToWrite.push([
+        systemAddress,
+        bodyId,
+        String(b.name).slice(0, 128),
+        b.type ? String(b.type).slice(0, 24) : null,
+        b.subType ? String(b.subType).slice(0, 48) : null,
+        b.isLandable ? 1 : 0,
+        b.atmosphereType ? String(b.atmosphereType).slice(0, 48) : null,
+        typeof b.gravity === 'number' ? b.gravity : null,
+        typeof b.surfaceTemperature === 'number' ? b.surfaceTemperature : null,
+        typeof b.surfacePressure === 'number' ? b.surfacePressure : null,
+        b.volcanismType ? String(b.volcanismType).slice(0, 64) : null,
+        typeof b.distanceToArrival === 'number' ? b.distanceToArrival : null,
+        b.terraformingState ? String(b.terraformingState).slice(0, 32) : null,
+        bioSignals,
+        geoSignals,
+        genuses,
+        normalizeDate(b.updateTime ?? eventTime),
+      ]);
     }
   }
 
   return {
     systemAddress,
-    sys,
+    sysMeta: writeSystem
+      ? {
+          name: String(sys.name).slice(0, 128),
+          x: Number(sys.coords.x ?? 0),
+          y: Number(sys.coords.y ?? 0),
+          z: Number(sys.coords.z ?? 0),
+          allegiance: sys.allegiance ?? null,
+          government: sys.government ?? null,
+          security: sys.security ?? null,
+          economy: sys.primaryEconomy ?? sys.economy ?? null,
+        }
+      : null,
     pop,
     eventTime,
     sysMs,
     storedSysMs,
     controllingName,
-    factions,
+    factionCount: factions.length,
+    factions: slimFactions,
     storedPres,
+    storedBodies,
     writeSystem,
     writeFactions,
+    writeBodies,
     sysNewer,
     factionEntries,
+    bodiesToWrite,
     stationsToWrite,
     marketsToWrite,
     commodityItems,
@@ -491,11 +618,12 @@ async function flushBatch(batch, opts, stats) {
     const presMap = new Map();
     const historyPh = [];
     const historyVals = [];
+    const bodyRows = [];
     const stMap = new Map();
     const mkMap = new Map();
 
     for (const w of batch) {
-      if (w.writeSystem) {
+      if (w.writeSystem && w.sysMeta) {
         const prev = sysMap.get(w.systemAddress);
         if (!prev || w.sysMs >= prev.sysMs) {
           const controllingFactionId = w.controllingName
@@ -505,16 +633,16 @@ async function flushBatch(batch, opts, stats) {
             sysMs: w.sysMs,
             vals: [
               w.systemAddress,
-              String(w.sys.name).slice(0, 128),
-              Number(w.sys.coords.x ?? 0),
-              Number(w.sys.coords.y ?? 0),
-              Number(w.sys.coords.z ?? 0),
+              w.sysMeta.name,
+              w.sysMeta.x,
+              w.sysMeta.y,
+              w.sysMeta.z,
               w.pop,
               controllingFactionId,
-              w.sys.allegiance ?? null,
-              w.sys.government ?? null,
-              w.sys.security ?? null,
-              w.sys.primaryEconomy ?? w.sys.economy ?? null,
+              w.sysMeta.allegiance,
+              w.sysMeta.government,
+              w.sysMeta.security,
+              w.sysMeta.economy,
               w.eventTime,
             ],
           });
@@ -559,14 +687,28 @@ async function flushBatch(batch, opts, stats) {
         }
       }
 
+      if (w.writeBodies && w.bodiesToWrite.length > 0) {
+        for (const br of w.bodiesToWrite) {
+          bodyRows.push(br);
+        }
+      }
+
       for (const item of w.stationsToWrite) {
-        const { st, carrier, marketId, stTime, stMs, storedStMs } = item;
+        const {
+          marketId,
+          name,
+          stationType,
+          carrier,
+          stFacName,
+          primaryEconomy,
+          maxPadSize,
+          distanceLs,
+          stTime,
+          stMs,
+          storedStMs,
+        } = item;
         const prevSt = stMap.get(marketId);
         if (!prevSt || stMs >= prevSt.stMs) {
-          const stFacName =
-            typeof st.controllingFaction === 'string'
-              ? st.controllingFaction
-              : (st.controllingFaction?.name ?? null);
           const stFacId = !carrier && stFacName ? (factionIdByName.get(stFacName) ?? null) : null;
           stMap.set(marketId, {
             marketId,
@@ -575,13 +717,13 @@ async function flushBatch(batch, opts, stats) {
             vals: [
               marketId,
               w.systemAddress,
-              String(st.name).slice(0, 128),
-              st.type ? String(st.type).slice(0, 48) : carrier ? 'FleetCarrier' : null,
+              name,
+              stationType,
               carrier ? 1 : 0,
               stFacId,
-              st.primaryEconomy ?? null,
-              inferPadSize(st, carrier),
-              typeof st.distanceToArrival === 'number' ? st.distanceToArrival : null,
+              primaryEconomy,
+              maxPadSize,
+              distanceLs,
               stTime,
             ],
           });
@@ -696,6 +838,41 @@ async function flushBatch(batch, opts, stats) {
       }
     }
 
+    if (bodyRows.length > 0) {
+      for (let i = 0; i < bodyRows.length; i += CHUNK_ROWS) {
+        const slice = bodyRows.slice(i, i + CHUNK_ROWS);
+        const ph = slice.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+        const vals = slice.flat();
+        stage2Queries.push(
+          conn.query(
+            `INSERT INTO bodies (
+               system_address, body_id, name, body_type, sub_type, is_landable,
+               atmosphere_type, gravity, surface_temperature, surface_pressure,
+               volcanism_type, distance_ls, terraforming_state,
+               bio_signals, geo_signals, bio_genus, updated_at
+             ) VALUES ${ph}
+             ON DUPLICATE KEY UPDATE
+               name = IF(VALUES(updated_at) >= updated_at, VALUES(name), name),
+               body_type = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(body_type), body_type), body_type),
+               sub_type = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(sub_type), sub_type), sub_type),
+               is_landable = IF(VALUES(updated_at) >= updated_at, VALUES(is_landable), is_landable),
+               atmosphere_type = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(atmosphere_type), atmosphere_type), atmosphere_type),
+               gravity = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(gravity), gravity), gravity),
+               surface_temperature = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(surface_temperature), surface_temperature), surface_temperature),
+               surface_pressure = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(surface_pressure), surface_pressure), surface_pressure),
+               volcanism_type = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(volcanism_type), volcanism_type), volcanism_type),
+               distance_ls = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(distance_ls), distance_ls), distance_ls),
+               terraforming_state = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(terraforming_state), terraforming_state), terraforming_state),
+               bio_signals = IF(VALUES(updated_at) >= updated_at, GREATEST(bio_signals, VALUES(bio_signals)), bio_signals),
+               geo_signals = IF(VALUES(updated_at) >= updated_at, GREATEST(geo_signals, VALUES(geo_signals)), geo_signals),
+               bio_genus = IF(VALUES(updated_at) >= updated_at, COALESCE(VALUES(bio_genus), bio_genus), bio_genus),
+               updated_at = GREATEST(updated_at, VALUES(updated_at))`,
+            vals
+          )
+        );
+      }
+    }
+
     if (stage2Queries.length > 0) {
       await Promise.all(stage2Queries);
     }
@@ -762,15 +939,28 @@ async function flushBatch(batch, opts, stats) {
       }
       if (w.writeFactions) {
         systemPresenceInfo.set(w.systemAddress, {
-          count: Math.max(w.storedPres?.count ?? 0, w.factions.length),
+          count: Math.max(w.storedPres?.count ?? 0, w.factionCount),
           ms: Math.max(w.storedPres?.ms ?? -1, w.sysMs),
         });
       }
+      if (w.writeBodies) {
+        systemBodyInfo.set(w.systemAddress, {
+          count: Math.max(w.storedBodies?.count ?? 0, w.bodiesToWrite.length),
+          ms: Math.max(w.storedBodies?.ms ?? -1, w.sysMs),
+        });
+      }
       const wroteAnything =
-        w.writeSystem || w.writeFactions || w.stationsToWrite.length > 0 || w.marketsToWrite.length > 0;
+        w.writeSystem ||
+        w.writeFactions ||
+        w.writeBodies ||
+        w.stationsToWrite.length > 0 ||
+        w.marketsToWrite.length > 0;
       if (wroteAnything) {
         wroteSystems += 1;
-        if (!w.sysNewer && (w.writeFactions || w.stationsToWrite.length > 0 || w.marketsToWrite.length > 0)) {
+        if (
+          !w.sysNewer &&
+          (w.writeFactions || w.writeBodies || w.stationsToWrite.length > 0 || w.marketsToWrite.length > 0)
+        ) {
           stats.gapFills += 1;
         }
       }
@@ -784,6 +974,7 @@ async function flushBatch(batch, opts, stats) {
 
     stats.systems += wroteSystems;
     stats.factionRows += presMap.size;
+    stats.bodies += bodyRows.length;
     stats.stations += stEntries.length;
     stats.marketRows += mPh.length;
     return wroteSystems;
@@ -1013,6 +1204,7 @@ async function main() {
     scanned: 0,
     systems: 0,
     gapFills: 0,
+    bodies: 0,
     stations: 0,
     marketRows: 0,
     factionRows: 0,
@@ -1023,6 +1215,8 @@ async function main() {
   const fmtSkip = () =>
     `skipped: ${stats.skipped.unpopulated} unpopulated, ${stats.skipped.upToDate} up-to-date, ${stats.skipped.invalid} invalid`;
   const startedAt = Date.now();
+  const marketCutoffMs =
+    opts.marketDays > 0 ? Date.now() - opts.marketDays * 24 * 60 * 60 * 1000 : 0;
   const objectStream =
     opts.scanner === 'brace' ? streamTopLevelJsonObjectsBrace(stream) : streamJsonLines(stream);
   const inFlight = new Set();
@@ -1056,7 +1250,7 @@ async function main() {
       lastProgressAt = now;
       const elapsedSec = Math.max(1, Math.round((now - startedAt) / 1000));
       const rate = Math.round(stats.scanned / elapsedSec);
-      const line = `[Seed] ${pctTag}${stats.scanned} (${rate}/s) | +${stats.systems} sys (${stats.gapFills} gap) | +${stats.factionRows} pres | +${stats.stations} stn | +${stats.marketRows} mkt | ${fmtSkip()} (${elapsedSec}s)`;
+      const line = `[Seed] ${pctTag}${stats.scanned} (${rate}/s) | +${stats.systems} sys (${stats.gapFills} gap) | +${stats.factionRows} pres | +${stats.bodies} body | +${stats.stations} stn | +${stats.marketRows} mkt | ${fmtSkip()} (${elapsedSec}s)`;
       const maxCols = Math.max(40, (process.stdout.columns || 120) - 1);
       process.stdout.write(`\r\x1b[K${line.slice(0, maxCols)}`);
       hasInlineProgress = true;
@@ -1064,7 +1258,7 @@ async function main() {
       lastProgressAt = now;
       const elapsedSec = Math.max(1, Math.round((now - startedAt) / 1000));
       console.log(
-        `[Seed] ${pctTag}Scanned ${stats.scanned} | Imported ${stats.systems} systems (${stats.gapFills} gap-filled), ${stats.factionRows} faction presences (${stats.newFactions} new/updated factions), ${stats.stations} stations, ${stats.marketRows} market rows | ${fmtSkip()} (${elapsedSec}s)`
+        `[Seed] ${pctTag}Scanned ${stats.scanned} | Imported ${stats.systems} systems (${stats.gapFills} gap-filled), ${stats.factionRows} faction presences (${stats.newFactions} new/updated factions), ${stats.bodies} bodies, ${stats.stations} stations, ${stats.marketRows} market rows | ${fmtSkip()} (${elapsedSec}s)`
       );
     }
   };
@@ -1110,7 +1304,7 @@ async function main() {
       continue;
     }
 
-    const work = prepareSystemWork(sys, rawObj, opts, stats);
+    const work = prepareSystemWork(sys, rawObj, opts, stats, marketCutoffMs);
     if (!work) continue;
 
     pendingBatch.push(work);
@@ -1151,7 +1345,7 @@ async function main() {
 
   const totalSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
   console.log(
-    `[Seed] Done in ${totalSec}s — ${stats.systems} systems (${stats.gapFills} gap-filled), ${stats.factionRows} faction presences (${stats.newFactions} new/updated factions), ${stats.stations} stations/carriers, ${stats.marketRows} market rows | ${fmtSkip()} | ${stats.errors} errors`
+    `[Seed] Done in ${totalSec}s — ${stats.systems} systems (${stats.gapFills} gap-filled), ${stats.factionRows} faction presences (${stats.newFactions} new/updated factions), ${stats.bodies} bodies, ${stats.stations} stations/carriers, ${stats.marketRows} market rows | ${fmtSkip()} | ${stats.errors} errors`
   );
   await pool.end();
 }

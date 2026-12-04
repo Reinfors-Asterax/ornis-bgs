@@ -446,3 +446,29 @@ CREATE TABLE IF NOT EXISTS carrier_jump_history (
     FOREIGN KEY (market_id) REFERENCES stations (market_id)
     ON DELETE CASCADE
 ) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS bodies (
+  system_address BIGINT UNSIGNED NOT NULL,
+  body_id INT UNSIGNED NOT NULL,
+  name VARCHAR(128) NOT NULL,
+  body_type VARCHAR(24) DEFAULT NULL,
+  sub_type VARCHAR(48) DEFAULT NULL,
+  is_landable TINYINT(1) NOT NULL DEFAULT 0,
+  atmosphere_type VARCHAR(48) DEFAULT NULL,
+  gravity DOUBLE DEFAULT NULL,
+  surface_temperature DOUBLE DEFAULT NULL,
+  surface_pressure DOUBLE DEFAULT NULL,
+  volcanism_type VARCHAR(64) DEFAULT NULL,
+  distance_ls DOUBLE DEFAULT NULL,
+  terraforming_state VARCHAR(32) DEFAULT NULL,
+  bio_signals TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  geo_signals TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  bio_genus JSON DEFAULT NULL,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (system_address, body_id),
+  KEY idx_bodies_exobio (is_landable, bio_signals, system_address),
+  KEY idx_bodies_updated (updated_at),
+  CONSTRAINT fk_bodies_system
+    FOREIGN KEY (system_address) REFERENCES systems (system_address)
+    ON DELETE CASCADE
+) ENGINE=InnoDB ROW_FORMAT=COMPRESSED;
