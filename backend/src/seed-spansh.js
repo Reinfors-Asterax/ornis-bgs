@@ -24,7 +24,7 @@ function parseArgs(argv) {
     batchSize: 100,
     scanner: 'line',
     force: false,
-    populatedOnly: false,
+    populatedOnly: true,
     quiet: false,
     includeHistory: true,
     includeMarkets: true,
@@ -55,6 +55,8 @@ function parseArgs(argv) {
       opts.force = true;
     } else if (arg === '--populated-only') {
       opts.populatedOnly = true;
+    } else if (arg === '--all-systems') {
+      opts.populatedOnly = false;
     } else if (arg === '--quiet' || arg === '-q') {
       opts.quiet = true;
     } else if (arg === '--skip-history') {
@@ -80,7 +82,8 @@ function parseArgs(argv) {
   --scanner=MODE    Stream splitter: line (default) | brace
   --force           Re-import systems even if the DB already has newer/equal data
                     Skip reasons: unpopulated (only with --populated-only), up-to-date (DB already has equal/newer system, factions, stations & markets), invalid (missing name/coords/id)
-  --populated-only  Only import populated systems (old behaviour; much faster)
+  --populated-only  Only import populated systems (default)
+  --all-systems     Also import uninhabited (population 0) systems
   --quiet, -q       Suppress live progress output (only print startup, errors & summary)
   --skip-history    Skip faction_history snapshots (much faster initial seed)
   --skip-markets    Skip commodity market prices
