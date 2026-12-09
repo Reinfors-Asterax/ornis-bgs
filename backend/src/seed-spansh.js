@@ -9,6 +9,7 @@ const SPANSH_URLS = {
   '1day': 'https://downloads.spansh.co.uk/galaxy_1day.json.gz',
   '7days': 'https://downloads.spansh.co.uk/galaxy_7days.json.gz',
   populated: 'https://downloads.spansh.co.uk/galaxy_populated.json.gz',
+  galaxy: 'https://downloads.spansh.co.uk/galaxy.json.gz',
 };
 
 const CARRIER_CALLSIGN_RE = /^[A-Z0-9]{3}-[A-Z0-9]{3}$/;
@@ -27,6 +28,7 @@ function parseArgs(argv) {
     populatedOnly: true,
     quiet: false,
     includeHistory: true,
+    includeStations: true,
     includeMarkets: true,
     marketDays: Math.max(0, Number(process.env.SPANSH_MARKET_DAYS ?? 7)),
     minMarketQty: Math.max(1, Number(process.env.MIN_MARKET_QTY ?? 10) || 10),
@@ -61,6 +63,9 @@ function parseArgs(argv) {
       opts.quiet = true;
     } else if (arg === '--skip-history') {
       opts.includeHistory = false;
+    } else if (arg === '--skip-stations') {
+      opts.includeStations = false;
+      opts.includeMarkets = false;
     } else if (arg === '--skip-markets') {
       opts.includeMarkets = false;
     } else if (arg.startsWith('--market-days=')) {
@@ -73,7 +78,7 @@ function parseArgs(argv) {
     } else if (arg === '--help' || arg === '-h') {
       console.log(`Usage: npm run seed:spansh -- [options]
   --days=N          Selects dump (1day/7days/populated). Old systems are still imported when the DB is missing their stations/markets
-  --source=NAME     Spansh dump: 1day | 7days | populated (auto-selected from --days)
+  --source=NAME     Spansh dump: 1day | 7days | populated | galaxy (auto-selected from --days)
   --file=PATH       Read from a local .json or .json.gz file instead of downloading
   --dir=PATH        Folder with Spansh dumps; picks the matching galaxy_<source>.json[.gz] (or newest galaxy*.json[.gz]). Also via SPANSH_DIR env
   --limit=N         Stop after importing N systems (for quick tests)
@@ -86,6 +91,7 @@ function parseArgs(argv) {
   --all-systems     Also import uninhabited (population 0) systems
   --quiet, -q       Suppress live progress output (only print startup, errors & summary)
   --skip-history    Skip faction_history snapshots (much faster initial seed)
+  --skip-stations   Skip stations and markets (only import systems + factions)
   --skip-markets    Skip commodity market prices
   --market-days=N   Skip market rows older than N days (default: 7; 0 = keep all)
   --min-market-qty=N  Skip commodity rows with stock/demand below N (default: 10)
@@ -338,7 +344,7 @@ function prepareSystemWork(sys, rawJson, opts, stats, marketCutoffMs = 0) {
       ? sys.controllingFaction
       : (sys.controllingFaction?.name ?? null);
 
-  const stations = Array.isArray(sys.stations) ? sys.stations : [];
+  const stations = opts.includeStations && Array.isArray(sys.stations) ? sys.stations : [];
   const rawStationIds = stations.length > 0 ? extractStationIds(rawJson) : null;
 
   const sysMs = eventTime.getTime();
@@ -1019,7 +1025,7 @@ async function openInputStream(opts, progress) {
 
   const url = SPANSH_URLS[opts.source];
   if (!url) {
-    throw new Error(`Unknown source "${opts.source}". Use 1day, 7days, or populated.`);
+    throw new Error(`Unknown source "${opts.source}". Use 1day, 7days, populated, or galaxy.`);
   }
   console.log(`[Seed] Streaming ${url} (days=${opts.days}, markets=${opts.includeMarkets}, carriers=${opts.includeCarriers}, concurrency=${opts.concurrency}, scanner=${opts.scanner})...`);
   const res = await fetch(url, {

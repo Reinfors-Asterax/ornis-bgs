@@ -152,8 +152,14 @@ app.get('/api/llms.txt', (req, res) => {
 });
 
 // Mount domain route modules
-app.use(bgsRouter);
-app.use(marketsRouter);
+const publicReadCache = (req, res, next) => {
+  if (req.method === 'GET') {
+    setPublicCache(res, 30, 60);
+  }
+  next();
+};
+app.use(publicReadCache, bgsRouter);
+app.use(publicReadCache, marketsRouter);
 app.use(authRouter);
 app.use(carriersRouter);
 app.use(edmcRouter);

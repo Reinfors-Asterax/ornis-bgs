@@ -10,3 +10,4 @@ backend/dist/
 .agents/
 *.log
 *.tsbuildinfo
+eddn-rust/target/
