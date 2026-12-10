@@ -241,7 +241,7 @@ impl SquadronAlertService {
         .ok()??;
 
         let fac_rows = sqlx::query(
-            "SELECT fp.faction_id, f.name, f.home_system_address, fp.influence, fp.state, fp.active_states
+            "SELECT fp.faction_id, f.name, f.home_system_address, CAST(fp.influence AS DOUBLE) AS influence, fp.state, fp.active_states
              FROM faction_presence fp
              JOIN factions f ON f.id = fp.faction_id
              WHERE fp.system_address = ?
@@ -266,7 +266,7 @@ impl SquadronAlertService {
         .unwrap_or_default();
 
         let hist_rows = sqlx::query(
-            "SELECT faction_id, influence
+            "SELECT faction_id, CAST(influence AS DOUBLE) AS influence
              FROM faction_history
              WHERE system_address = ?
                AND recorded_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 72 HOUR)
@@ -457,7 +457,7 @@ impl SquadronAlertService {
         let home_sys_addr: Option<u64> = fac_row.try_get("home_system_address").ok().flatten();
 
         let pres_rows = sqlx::query(
-            "SELECT fp.system_address, s.name AS system_name, fp.influence, fp.state, fp.active_states
+            "SELECT fp.system_address, s.name AS system_name, CAST(fp.influence AS DOUBLE) AS influence, fp.state, fp.active_states
              FROM faction_presence fp
              JOIN systems s ON s.system_address = fp.system_address
              WHERE fp.faction_id = ?

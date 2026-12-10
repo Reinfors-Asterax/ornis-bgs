@@ -1276,7 +1276,7 @@ async fn process_bgs_message(state: &EddnState, payload: &Value) -> Result<()> {
     .await?;
 
     let current_rows = sqlx::query(
-        "SELECT faction_id, influence, state FROM faction_presence WHERE system_address = ?",
+        "SELECT faction_id, CAST(influence AS DOUBLE) AS influence, state FROM faction_presence WHERE system_address = ?",
     )
     .bind(system_address)
     .fetch_all(&mut *tx)
